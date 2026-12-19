@@ -1,6 +1,7 @@
 import { useState, useMemo } from 'react';
 import { Filter, Settings, Search, X, XCircle, Check, CheckCircle2, Sparkles, AlertCircle, HelpCircle, Trophy, ChevronDown, ChevronRight, Move } from 'lucide-react';
 import { useFlags } from '../contexts/FlagsContext';
+import { useAdmin } from '../contexts/AdminContext';
 import {
   Continent,
   FlagStatus,
@@ -105,6 +106,7 @@ export function AdditionalFiltersBar({
   title = 'Additional Filters',
 }: AdditionalFiltersBarProps) {
   const { flags: FLAGS, parentLinks, setParentLink, editCustomFlag } = useFlags();
+  const { isAdmin } = useAdmin();
   const flagsPool = initialFlagsPool || FLAGS;
   const [openSubmenu, setOpenSubmenu] = useState<string | null>(null);
   const [tagSearch, setTagSearch] = useState('');
@@ -710,9 +712,9 @@ export function AdditionalFiltersBar({
             const placement = node.phantom
               ? getPhantomPlacement(node.country, node.name, parentLinks)
               : '';
-            // Move affordance: every phantom (place it) + every nested region
+            // Move affordance: admin-only. Every phantom (place it) + every nested region
             // (re-parent it). Real top-level regions are already at the top.
-            const showMove = node.phantom || !isRoot;
+            const showMove = isAdmin && (node.phantom || !isRoot);
             // Same-named real flags in one country move as a unit, which is
             // surprising — those go through the flag editor instead.
             const nameDup = !node.phantom && (realNameCounts.get(key) || 0) > 1;
@@ -772,7 +774,7 @@ export function AdditionalFiltersBar({
                     </button>
                   )}
                 </div>
-                {pickerOpen && !nameDup && (
+                {showMove && pickerOpen && !nameDup && (
                   <div className="ml-1 flex flex-col gap-0.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-900 p-1">
                     <div className="px-1.5 pt-0.5 text-[10px] font-bold uppercase tracking-wider text-zinc-400">
                       {node.phantom ? `Place under…` : `Move under…`}
