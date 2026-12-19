@@ -20,7 +20,9 @@ import {
   Trash2,
   FileJson,
   Wand2,
-  Cloud
+  Cloud,
+  ChevronDown,
+  ChevronRight
 } from 'lucide-react';
 import { PROVINCE_COUNTRIES  } from '../data/flags';
 import { useFlags } from '../contexts/FlagsContext';
@@ -134,6 +136,8 @@ export function FlagDictionary({ progress }: FlagDictionaryProps) {
   
   const [itemsPerPage, setItemsPerPage] = useState<ItemsPerPage>(12);
   const [displayedCount, setDisplayedCount] = useState<number>(12);
+  const [sectionExpandedOverrides, setSectionExpandedOverrides] = useState<Record<string, boolean>>({});
+  const [fullyExpandedSections, setFullyExpandedSections] = useState<Set<string>>(new Set());
 
   const addSearchTag = (tagToAdd?: string) => {
     const val = (tagToAdd !== undefined ? tagToAdd : search).trim();
@@ -151,9 +155,11 @@ export function FlagDictionary({ progress }: FlagDictionaryProps) {
     setSearchTags([]);
   };
 
-  // Reset displayedCount when filters or itemsPerPage changes
+  // Reset displayedCount and section overrides when filters or itemsPerPage changes
   useEffect(() => {
     setDisplayedCount(itemsPerPage === 'All' ? FLAGS.length : itemsPerPage);
+    setSectionExpandedOverrides({});
+    setFullyExpandedSections(new Set());
   }, [debouncedSearch, searchTags, selectedCategories, selectedContinents, selectedStatuses, selectedSubOptions, selectedAdminTypes, selectedParents, selectedMastery, sortBy, showFavoritesOnly, itemsPerPage]);
 
   // Flag Comparison State
@@ -535,12 +541,15 @@ export function FlagDictionary({ progress }: FlagDictionaryProps) {
     return parentScopeCountries.length === 1 || hasActiveParents;
   }, [selectedCategories, parentScopeCountries, hasActiveParents]);
 
+  // Build grouped sections from ALL filteredFlags (before pagination) so
+  // top-level regions/states always appear together first instead of being
+  // mixed with lower-level subdivisions from an alphabetical slice.
   const groupedSections = useMemo(() => {
     if (!groupByParent) return null;
     if (!canGroupByParent) return null;
-    const multiCountry = new Set(visibleFlags.map((f) => getSubnationalCountry(f))).size > 1;
+    const multiCountry = new Set(filteredFlags.map((f) => getSubnationalCountry(f))).size > 1;
     const groups = new Map<string, { key: string; title: string; country: string; parent: string; depth: number; flags: Flag[] }>();
-    visibleFlags.forEach((f) => {
+    filteredFlags.forEach((f) => {
       const country = getSubnationalCountry(f);
       const parent = (f.parentRegion || '').trim();
       const key = `${country}|||${parent}`;
@@ -564,28 +573,74 @@ export function FlagDictionary({ progress }: FlagDictionaryProps) {
       if (a.parent && !b.parent) return 1;
       return a.parent.localeCompare(b.parent);
     });
-  }, [visibleFlags, filteredFlags, groupByParent, canGroupByParent, FLAGS, parentLinks]);
+  }, [filteredFlags, groupByParent, canGroupByParent, FLAGS, parentLinks]);
 
-  // First-card-id -> section header (rendered as col-span-full rows in the grid).
-  const groupHeaderByFlagId = useMemo(() => {
-    const m = new Map<string, { title: string; count: number }>();
-    groupedSections?.forEach((s) => {
-      s.flags.forEach((f, i) => {
-        if (i === 0) m.set(f.id, { title: s.title, count: s.flags.length });
-      });
+  const displayedSections = useMemo(() => {
+    if (!groupedSections) return null;
+    const hasTopLevel = groupedSections.some((s) => s.depth === 0);
+    let remainingBudget = displayedCount;
+
+    return groupedSections.map((section, idx) => {
+      const hasOverride = section.key in sectionExpandedOverrides;
+      const isExpanded = hasOverride
+        ? sectionExpandedOverrides[section.key]
+        : (hasTopLevel ? section.depth === 0 : idx === 0);
+      const isFullyExpanded =
+        fullyExpandedSections.has(section.key) ||
+        itemsPerPage === 'All' ||
+        (hasOverride && sectionExpandedOverrides[section.key]);
+
+      let visibleInSection: Flag[] = [];
+      if (isExpanded) {
+        if (isFullyExpanded) {
+          visibleInSection = section.flags;
+        } else {
+          const take = Math.max(0, Math.min(remainingBudget, section.flags.length));
+          visibleInSection = section.flags.slice(0, take);
+          remainingBudget -= take;
+        }
+      }
+
+      return {
+        ...section,
+        isExpanded,
+        totalCount: section.flags.length,
+        shownFlags: visibleInSection,
+        shownCount: visibleInSection.length,
+        isTruncated: isExpanded && visibleInSection.length < section.flags.length,
+      };
     });
-    return m;
-  }, [groupedSections]);
+  }, [groupedSections, sectionExpandedOverrides, fullyExpandedSections, displayedCount, itemsPerPage]);
 
-  // Render flags in grouped order when sections are active. Without this,
-  // `visibleFlags` stays in the selected sort order (e.g. name A-Z), so flags
-  // of the same parent are scattered: a header like "Abruzzo" would appear
-  // mid-grid with alphabetically-following flags from other regions right
-  // underneath it, looking as if they all belonged to Abruzzo.
-  const orderedVisibleFlags = useMemo(() => {
-    if (!groupedSections) return visibleFlags;
-    return groupedSections.flatMap((s) => s.flags);
-  }, [groupedSections, visibleFlags]);
+  const totalShownCount = useMemo(() => {
+    if (displayedSections) {
+      return displayedSections.reduce((sum, s) => sum + s.shownCount, 0);
+    }
+    return visibleFlags.length;
+  }, [displayedSections, visibleFlags]);
+
+  const hasTruncatedExpandedSection = useMemo(
+    () => Boolean(displayedSections?.some((s) => s.isTruncated)),
+    [displayedSections]
+  );
+
+  const hasCollapsedSection = useMemo(
+    () => Boolean(displayedSections?.some((s) => !s.isExpanded)),
+    [displayedSections]
+  );
+
+  const toggleSectionExpanded = (key: string, currentExpanded: boolean) => {
+    setSectionExpandedOverrides((prev) => ({ ...prev, [key]: !currentExpanded }));
+  };
+
+  const showAllInSection = (key: string) => {
+    setSectionExpandedOverrides((prev) => ({ ...prev, [key]: true }));
+    setFullyExpandedSections((prev) => {
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
+  };
 
 
   return (
@@ -874,40 +929,29 @@ export function FlagDictionary({ progress }: FlagDictionaryProps) {
       </div>
 
       {/* Flag Grid */}
-      {filteredFlags.length > 0 ? (
-        <div className="pb-20">
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3.5 sm:gap-4">
-            {orderedVisibleFlags.map((flag) => {
-              const flagProg = progress[flag.id];
-              const attempts = flagProg?.attempts || 0;
-              const correct = flagProg?.correct || 0;
-              const accuracy = attempts > 0 ? Math.round((correct / attempts) * 100) : 0;
-              const isMastered = attempts >= 3 && accuracy >= 80;
-              const needsPractice = attempts > 0 && accuracy < 50;
+      {filteredFlags.length > 0 ? (() => {
+        const renderFlagCard = (flag: Flag) => {
+          const flagProg = progress[flag.id];
+          const attempts = flagProg?.attempts || 0;
+          const correct = flagProg?.correct || 0;
+          const accuracy = attempts > 0 ? Math.round((correct / attempts) * 100) : 0;
+          const isMastered = attempts >= 3 && accuracy >= 80;
+          const needsPractice = attempts > 0 && accuracy < 50;
 
-            const compareIndex = compareFlags.findIndex((f) => f.id === flag.id);
-            const isSelectedForCompare = compareIndex >= 0;
-            const sectionHeader = groupHeaderByFlagId.get(flag.id);
+          const compareIndex = compareFlags.findIndex((f) => f.id === flag.id);
+          const isSelectedForCompare = compareIndex >= 0;
 
-            return (
-              <Fragment key={flag.id}>
-              {sectionHeader && (
-                <div className="col-span-full mt-2 first:mt-0 flex items-center gap-2">
-                  <span className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">{sectionHeader.title}</span>
-                  <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-zinc-200 dark:bg-zinc-700 text-zinc-600 dark:text-zinc-300 font-bold">{sectionHeader.count}</span>
-                  <span className="flex-1 h-px bg-zinc-200 dark:bg-zinc-700" />
-                </div>
-              )}
-              <button
-                key={flag.id}
-                id={`flag-card-${flag.id}`}
-                onClick={() => {
-                  if (compareMode) {
-                    toggleCompareFlag(flag);
-                  } else {
-                    setFocusedFlag(flag);
-                  }
-                }}
+          return (
+            <button
+              key={flag.id}
+              id={`flag-card-${flag.id}`}
+              onClick={() => {
+                if (compareMode) {
+                  toggleCompareFlag(flag);
+                } else {
+                  setFocusedFlag(flag);
+                }
+              }}
                 className={`group flex flex-col bg-white dark:bg-zinc-800 rounded-2xl border p-2.5 shadow-xs hover:shadow-md hover:-translate-y-1 active:scale-[0.98] transition-all duration-150 text-left relative overflow-hidden cursor-pointer ${
                   isSelectedForCompare
                     ? 'border-indigo-500 ring-2 ring-indigo-500/50 bg-indigo-50/20 dark:bg-indigo-950/20'
@@ -1039,25 +1083,106 @@ export function FlagDictionary({ progress }: FlagDictionaryProps) {
                   </div>
                 </div>
               </button>
-              </Fragment>
-            );
-          })}
-        </div>
+          );
+        };
 
-        {/* Load More Button */}
-        {displayedCount < filteredFlags.length && (
-          <div className="mt-8 flex justify-center pb-8">
-            <button
-              onClick={() => setDisplayedCount(prev => prev + (itemsPerPage === 'All' ? filteredFlags.length : itemsPerPage))}
-              className="px-6 py-2.5 rounded-xl bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 border border-zinc-200 dark:border-zinc-700 font-semibold shadow-sm hover:bg-zinc-50 dark:hover:bg-zinc-700 transition-colors flex items-center gap-2 cursor-pointer active:scale-95"
-            >
-              <Plus className="w-4 h-4" />
-              See More
-            </button>
+        const showLoadMore = displayedSections
+          ? hasTruncatedExpandedSection || hasCollapsedSection
+          : visibleFlags.length < filteredFlags.length;
+
+        const handleLoadMore = () => {
+          if (displayedSections) {
+            if (hasTruncatedExpandedSection) {
+              setDisplayedCount((prev) => prev + (itemsPerPage === 'All' ? filteredFlags.length : itemsPerPage));
+            } else {
+              // All expanded sections are already showing every flag; expand the remaining collapsed sections.
+              setSectionExpandedOverrides((prev) => {
+                const next = { ...prev };
+                displayedSections.forEach((s) => {
+                  if (!s.isExpanded) next[s.key] = true;
+                });
+                return next;
+              });
+            }
+          } else {
+            setDisplayedCount((prev) => prev + (itemsPerPage === 'All' ? filteredFlags.length : itemsPerPage));
+          }
+        };
+
+        return (
+          <div className="pb-20">
+            {displayedSections ? (
+              <div className="space-y-4">
+                {displayedSections.map((section) => (
+                  <section key={section.key} className="space-y-3">
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => toggleSectionExpanded(section.key, section.isExpanded)}
+                        aria-expanded={section.isExpanded}
+                        className="flex items-center gap-2 text-left group/header cursor-pointer py-1 pr-2 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800/70 transition-colors"
+                      >
+                        {section.isExpanded ? (
+                          <ChevronDown className="w-4 h-4 text-zinc-400 group-hover/header:text-zinc-600 dark:group-hover/header:text-zinc-200 flex-shrink-0" />
+                        ) : (
+                          <ChevronRight className="w-4 h-4 text-zinc-400 group-hover/header:text-zinc-600 dark:group-hover/header:text-zinc-200 flex-shrink-0" />
+                        )}
+                        <span className="text-xs font-bold uppercase tracking-wider text-zinc-600 dark:text-zinc-300 group-hover/header:text-zinc-900 dark:group-hover/header:text-white">
+                          {section.title}
+                        </span>
+                        <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-zinc-200 dark:bg-zinc-700 text-zinc-700 dark:text-zinc-200 font-bold">
+                          {section.isTruncated
+                            ? `${section.shownCount} of ${section.totalCount}`
+                            : `${section.totalCount}`}
+                        </span>
+                      </button>
+
+                      <span className="flex-1 h-px bg-zinc-200 dark:bg-zinc-700" />
+
+                      {(section.isTruncated || !section.isExpanded) && (
+                        <button
+                          type="button"
+                          onClick={() => showAllInSection(section.key)}
+                          className="text-[11px] font-semibold px-2.5 py-1 rounded-lg text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 transition-colors cursor-pointer flex-shrink-0"
+                        >
+                          Show all {section.totalCount}
+                        </button>
+                      )}
+                    </div>
+
+                    {section.isExpanded && (
+                      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3.5 sm:gap-4">
+                        {section.shownFlags.map((flag) => renderFlagCard(flag))}
+                      </div>
+                    )}
+                  </section>
+                ))}
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3.5 sm:gap-4">
+                {visibleFlags.map((flag) => renderFlagCard(flag))}
+              </div>
+            )}
+
+            {/* Load More Button */}
+            {showLoadMore && (
+              <div className="mt-8 flex justify-center pb-8">
+                <button
+                  onClick={handleLoadMore}
+                  className="px-6 py-2.5 rounded-xl bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 border border-zinc-200 dark:border-zinc-700 font-semibold shadow-sm hover:bg-zinc-50 dark:hover:bg-zinc-700 transition-colors flex items-center gap-2 cursor-pointer active:scale-95"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>
+                    {displayedSections && !hasTruncatedExpandedSection && hasCollapsedSection
+                      ? `Show All Sections (${totalShownCount} of ${filteredFlags.length} shown)`
+                      : `See More (${totalShownCount} of ${filteredFlags.length} shown)`}
+                  </span>
+                </button>
+              </div>
+            )}
           </div>
-        )}
-      </div>
-      ) : (
+        );
+      })() : (
         /* Empty State */
         <div className="bg-white dark:bg-zinc-800 rounded-3xl p-10 border border-zinc-200 dark:border-zinc-700 text-center flex flex-col items-center">
           <Globe2 className="w-12 h-12 text-zinc-300 dark:text-zinc-600 mb-3" />
