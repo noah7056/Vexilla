@@ -27,7 +27,8 @@ import {
   Trash2,
   Pencil,
   Loader2,
-  Navigation
+  Navigation,
+  Clock
 } from 'lucide-react';
 import { PROVINCE_COUNTRIES  } from '../data/flags';
 import { useFlags } from '../contexts/FlagsContext';
@@ -126,6 +127,7 @@ export function Quiz({ onAnswer, progress }: QuizProps) {
     showCountryInQuestion: false,
     showCountryInOptions: false,
     waitTimeAfterAnswer: 1000,
+    timeLimitPerQuestion: 0,
   });
 
   // Active Quiz State
@@ -155,6 +157,13 @@ export function Quiz({ onAnswer, progress }: QuizProps) {
 
   // Origin mode (continent or parent country): answer + string options
   const [originQ, setOriginQ] = useState<{ answer: string; options: string[]; kind: 'continent' | 'country' } | null>(null);
+
+  // Per-question countdown timer state
+  const timeLimitSec = config.timeLimitPerQuestion || 0;
+  const [timeLeftMs, setTimeLeftMs] = useState<number>(0);
+  const [questionTimedOut, setQuestionTimedOut] = useState<boolean>(false);
+  const advanceTimeoutRef = useRef<number | null>(null);
+  const timeoutHandledForRef = useRef<number | null>(null);
 
   // Subnational context: facets apply only while Provinces/US States are in play.
   // (Declared before the pool memos below, which reference these.)
@@ -807,6 +816,74 @@ export function Quiz({ onAnswer, progress }: QuizProps) {
     setSelectedAnswer(null);
   }, [currentQuestionIndex, gameState, currentFlag, config.optionCount, config.mode]);
 
+  // Reset timeout state whenever question changes or quiz restarts
+  useEffect(() => {
+    setQuestionTimedOut(false);
+    timeoutHandledForRef.current = null;
+    if (gameState === 'active' && timeLimitSec > 0) {
+      setTimeLeftMs(timeLimitSec * 1000);
+    } else {
+      setTimeLeftMs(0);
+    }
+  }, [currentQuestionIndex, gameState, currentFlag?.id, timeLimitSec]);
+
+  // Cleanup any pending auto-advance timeout on unmount or exit
+  useEffect(() => {
+    return () => {
+      if (advanceTimeoutRef.current !== null) {
+        window.clearTimeout(advanceTimeoutRef.current);
+        advanceTimeoutRef.current = null;
+      }
+    };
+  }, []);
+
+  // Per-question countdown timer tick
+  useEffect(() => {
+    if (gameState !== 'active' || !currentFlag || timeLimitSec <= 0) return;
+    if (selectedAnswer || isAnimating || mapScore || checkingCountry || questionTimedOut) return;
+
+    const totalMs = timeLimitSec * 1000;
+    const deadline = Date.now() + totalMs;
+    setTimeLeftMs(totalMs);
+
+    const intervalId = window.setInterval(() => {
+      const remaining = Math.max(0, deadline - Date.now());
+      setTimeLeftMs(remaining);
+      if (remaining <= 0) {
+        window.clearInterval(intervalId);
+        if (timeoutHandledForRef.current === currentQuestionIndex) return;
+        timeoutHandledForRef.current = currentQuestionIndex;
+        setQuestionTimedOut(true);
+
+        const isMapGuessMode = config.mode === 'flag-to-map' || config.mode === 'name-to-map';
+        recordResult({
+          flag: currentFlag,
+          selectedFlagId: '',
+          isCorrect: false,
+          timedOut: true,
+          ...(originQ ? { originAnswer: originQ.answer } : {}),
+          ...(tfProposed ? { proposedName: tfProposed.name } : {}),
+        });
+
+        if (!isMapGuessMode) {
+          setSelectedAnswer('__timeout__');
+          setIsAnimating(true);
+          advanceTimeoutRef.current = window.setTimeout(() => {
+            advanceTimeoutRef.current = null;
+            setIsAnimating(false);
+            if (currentQuestionIndex + 1 < questionPool.length) {
+              setCurrentQuestionIndex((prev) => prev + 1);
+            } else {
+              setGameState('results');
+            }
+          }, config.waitTimeAfterAnswer || 1000);
+        }
+      }
+    }, 100);
+
+    return () => window.clearInterval(intervalId);
+  }, [gameState, currentQuestionIndex, currentFlag, timeLimitSec, selectedAnswer, isAnimating, mapScore, checkingCountry, questionTimedOut, config.mode, config.waitTimeAfterAnswer, originQ, tfProposed, questionPool.length]);
+
   // Handle Option Selection
   const handleSelectAnswer = (flagId: string) => {
     if (selectedAnswer || isAnimating || !currentFlag) return;
@@ -921,7 +998,7 @@ export function Quiz({ onAnswer, progress }: QuizProps) {
 
   // Map click modes: confirm the placed guess pin
   const handleConfirmMapGuess = async () => {
-    if (!guess || !currentFlag || !truth || mapScore || checkingCountry || isAnimating) return;
+    if (!guess || !currentFlag || !truth || mapScore || checkingCountry || isAnimating || questionTimedOut) return;
     setCheckingCountry(true);
     const distanceKm = haversineKm(guess.lat, guess.lon, truth.lat, truth.lon);
 
@@ -980,6 +1057,12 @@ export function Quiz({ onAnswer, progress }: QuizProps) {
 
   // Exit Quiz Early back to config
   const handleQuitToConfig = () => {
+    if (advanceTimeoutRef.current !== null) {
+      window.clearTimeout(advanceTimeoutRef.current);
+      advanceTimeoutRef.current = null;
+    }
+    setIsAnimating(false);
+    setQuestionTimedOut(false);
     setGameState('config');
   };
 
@@ -1353,6 +1436,38 @@ export function Quiz({ onAnswer, progress }: QuizProps) {
               </div>
               
               <div className="space-y-4">
+                {/* Time Limit per Question */}
+                <div>
+                  <label className="text-sm font-medium text-zinc-700 dark:text-zinc-300 mb-2 flex items-center gap-1.5">
+                    <Clock className="w-4 h-4 text-zinc-400 dark:text-zinc-500" />
+                    <span>Time Limit per Question</span>
+                  </label>
+                  <div className="flex flex-wrap gap-2">
+                    {[0, 5, 10, 15, 20, 30, 60].map((sec) => {
+                      const isSelected = (config.timeLimitPerQuestion || 0) === sec;
+                      return (
+                        <button
+                          key={sec}
+                          type="button"
+                          onClick={() => setConfig(prev => ({ ...prev, timeLimitPerQuestion: sec }))}
+                          className={`py-1.5 px-3 text-xs font-semibold rounded-lg border transition-all cursor-pointer ${
+                            isSelected
+                              ? 'border-indigo-600 bg-indigo-600 text-white shadow-xs'
+                              : 'border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 hover:border-zinc-300 dark:hover:border-zinc-600'
+                          }`}
+                        >
+                          {sec === 0 ? 'Off' : `${sec}s`}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {(config.timeLimitPerQuestion || 0) > 0 && (
+                    <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-1.5">
+                      Unanswered questions count as wrong when time runs out.
+                    </p>
+                  )}
+                </div>
+
                 {/* Wait Time */}
                 <div>
                   <label className="text-sm font-medium text-zinc-700 dark:text-zinc-300 mb-2 block">
@@ -1487,11 +1602,34 @@ export function Quiz({ onAnswer, progress }: QuizProps) {
             <span>Customize</span>
           </button>
 
-          {/* Question Index & Streak */}
+          {/* Question Index, Timer & Streak */}
           <div className="flex items-center gap-2.5">
             <span className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">
               Question {currentQuestionIndex + 1} of {totalQuestions}
             </span>
+            {timeLimitSec > 0 && (() => {
+              const secondsLeft = Math.ceil(timeLeftMs / 1000);
+              const pct = Math.max(0, Math.min(100, (timeLeftMs / (timeLimitSec * 1000)) * 100));
+              const isUrgent = pct <= 25 || secondsLeft <= 3;
+              const isWarning = !isUrgent && pct <= 50;
+              return (
+                <span
+                  className={`flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-bold tabular-nums border transition-colors ${
+                    questionTimedOut
+                      ? 'bg-rose-100 dark:bg-rose-950/70 text-rose-700 dark:text-rose-300 border-rose-300 dark:border-rose-800'
+                      : isUrgent
+                        ? 'bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 border-rose-200 dark:border-rose-800 animate-pulse'
+                        : isWarning
+                          ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 border-amber-200 dark:border-amber-800'
+                          : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 border-zinc-200 dark:border-zinc-700'
+                  }`}
+                  title="Time remaining for this question"
+                >
+                  <Clock className="w-3 h-3" />
+                  {questionTimedOut ? "Time's up" : `${secondsLeft}s`}
+                </span>
+              );
+            })()}
             {streak > 1 && (
               <span className="flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 font-bold text-xs shadow-xs border border-amber-200/60 dark:border-amber-800/60">
                 <Flame className="w-3.5 h-3.5 fill-amber-500" />
@@ -1511,7 +1649,7 @@ export function Quiz({ onAnswer, progress }: QuizProps) {
         </div>
 
         {/* Linear Progress Bar */}
-        <div className="w-full bg-zinc-200 dark:bg-zinc-700 h-1.5 rounded-full overflow-hidden mb-6">
+        <div className={`w-full bg-zinc-200 dark:bg-zinc-700 h-1.5 rounded-full overflow-hidden ${timeLimitSec > 0 ? 'mb-1.5' : 'mb-6'}`}>
           <motion.div
             className="bg-indigo-600 h-full"
             initial={{ width: 0 }}
@@ -1519,6 +1657,27 @@ export function Quiz({ onAnswer, progress }: QuizProps) {
             transition={{ duration: 0.3 }}
           />
         </div>
+
+        {/* Per-Question Countdown Bar */}
+        {timeLimitSec > 0 && (() => {
+          const pct = Math.max(0, Math.min(100, (timeLeftMs / (timeLimitSec * 1000)) * 100));
+          const isUrgent = pct <= 25;
+          const isWarning = !isUrgent && pct <= 50;
+          return (
+            <div className="w-full bg-zinc-200/70 dark:bg-zinc-700/60 h-1 rounded-full overflow-hidden mb-6">
+              <div
+                className={`h-full transition-[width,background-color] duration-100 ease-linear ${
+                  isUrgent
+                    ? 'bg-rose-500'
+                    : isWarning
+                      ? 'bg-amber-500'
+                      : 'bg-emerald-500'
+                }`}
+                style={{ width: `${pct}%` }}
+              />
+            </div>
+          );
+        })()}
 
         {/* Dynamic Question Presentation */}
         <AnimatePresence mode="wait">
@@ -2020,13 +2179,13 @@ export function Quiz({ onAnswer, progress }: QuizProps) {
                 <div className="w-full max-w-2xl mb-4 rounded-2xl overflow-hidden shadow-md border border-zinc-200 dark:border-zinc-700">
                   <QuizGuessMap
                     guess={guess}
-                    truth={truth && mapScore ? { lat: truth.lat, lon: truth.lon } : null}
-                    revealed={!!mapScore}
+                    truth={truth && (mapScore || questionTimedOut) ? { lat: truth.lat, lon: truth.lon } : null}
+                    revealed={!!mapScore || questionTimedOut}
                     onPick={(lat, lon) => setGuess({ lat, lon })}
                   />
                 </div>
 
-                {!mapScore ? (
+                {!mapScore && !questionTimedOut ? (
                   <div className="flex flex-col sm:flex-row items-center gap-2.5 w-full max-w-2xl">
                     <p className="text-xs text-zinc-400 dark:text-zinc-500 flex-1 text-center sm:text-left">
                       {guess
@@ -2062,6 +2221,27 @@ export function Quiz({ onAnswer, progress }: QuizProps) {
                         )}
                       </button>
                     </div>
+                  </div>
+                ) : questionTimedOut && !mapScore ? (
+                  <div className="w-full max-w-2xl rounded-2xl border-2 p-4 text-center bg-rose-50 dark:bg-rose-950/50 border-rose-500">
+                    <div className="text-lg font-extrabold text-rose-700 dark:text-rose-300 flex items-center justify-center gap-2">
+                      <Clock className="w-5 h-5" />
+                      Time's up!
+                    </div>
+                    <p className="text-xs text-zinc-600 dark:text-zinc-300 mt-1">
+                      Question counted as unanswered.
+                    </p>
+                    <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">
+                      Correct answer: <span className="font-semibold text-zinc-800 dark:text-zinc-100">{currentFlag.name}</span>
+                      {currentFlag.country ? ` (${currentFlag.country})` : ''}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={advanceToNext}
+                      className="mt-3 px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-sm transition-colors"
+                    >
+                      {currentQuestionIndex + 1 < questionPool.length ? 'Next question →' : 'See results →'}
+                    </button>
                   </div>
                 ) : (
                   <div
@@ -2262,8 +2442,17 @@ export function Quiz({ onAnswer, progress }: QuizProps) {
                     ) : (
                       <div className="text-right">
                         <span className="flex items-center gap-1 text-rose-600 dark:text-rose-400 font-semibold justify-end">
-                          <XCircle className="w-4 h-4" />
-                          Missed
+                          {item.timedOut ? (
+                            <>
+                              <Clock className="w-4 h-4" />
+                              Time's up
+                            </>
+                          ) : (
+                            <>
+                              <XCircle className="w-4 h-4" />
+                              Missed
+                            </>
+                          )}
                         </span>
                         {typeof item.distanceKm === 'number' && (
                           <span className="block text-[10px] text-zinc-400 dark:text-zinc-500 mt-0.5">

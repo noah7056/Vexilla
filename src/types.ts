@@ -212,12 +212,15 @@ export interface QuizConfig {
   showCountryInQuestion?: boolean;
   showCountryInOptions?: boolean;
   waitTimeAfterAnswer?: number;
+  timeLimitPerQuestion?: number; // seconds per question; 0 or undefined = off
 }
 
 export interface QuizQuestionResult {
   flag: Flag;
   selectedFlagId: string;
   isCorrect: boolean;
+  /** True when the per-question timer expired before answering. */
+  timedOut?: boolean;
   /** Map-guess modes: distance from guess pin to true location (km). */
   distanceKm?: number;
   /** Map-guess modes: reverse-geocoded click landed inside the expected country. */
