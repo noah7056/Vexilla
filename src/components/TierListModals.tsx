@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
-import { X, Plus, Trash2, AlertTriangle, Search, Check, Minus, FolderHeart, Sparkles } from 'lucide-react';
+import { X, Plus, Trash2, AlertTriangle, Search, Check, Minus, FolderHeart, Sparkles, RotateCcw } from 'lucide-react';
 import {
   TierList,
   TierRow,
@@ -12,6 +12,14 @@ import {
 import { ALL_CATEGORIES, ALL_CONTINENTS, Category, Continent, Flag } from '../types';
 import { Collection } from '../hooks/useCollections';
 import { FlagImage } from './FlagImage';
+import {
+  getAdminTypeKey,
+  getParentKey,
+  getSubnationalCountry,
+  getTopLevelLabel,
+  isSubnationalFlag,
+  NO_PARENT_VALUE,
+} from '../lib/subnational';
 
 /* -------------------------------------------------------------------------- */
 /*                           Create Tier List Modal                           */
@@ -406,7 +414,12 @@ interface AddFlagsModalProps {
   onAddFlags: (flagIds: string[]) => void;
 }
 
-const DISPLAY_LIMIT = 120;
+const INITIAL_DISPLAY_LIMIT = 200;
+
+function getFlagCountryGroup(flag: Flag): string {
+  if (isSubnationalFlag(flag)) return getSubnationalCountry(flag);
+  return (flag.country || '').trim();
+}
 
 export function AddFlagsModal({
   allFlags,
@@ -418,7 +431,15 @@ export function AddFlagsModal({
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('Sovereign States');
   const [continentFilter, setContinentFilter] = useState<string>('All');
+  const [countryFilter, setCountryFilter] = useState<string>('All');
+  const [parentRegionFilter, setParentRegionFilter] = useState<string>('All');
+  const [adminTypeFilter, setAdminTypeFilter] = useState<string>('All');
+  const [statusFilter, setStatusFilter] = useState<string>('All');
+  const [showSelectedOnly, setShowSelectedOnly] = useState(false);
+  const [displayLimit, setDisplayLimit] = useState(INITIAL_DISPLAY_LIMIT);
+
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [anchorFlagId, setAnchorFlagId] = useState<string | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -430,8 +451,13 @@ export function AddFlagsModal({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [onClose]);
 
-  const filteredFlags = useMemo(() => {
-    const term = search.toLowerCase().trim();
+  // Reset display limit when filters change
+  useEffect(() => {
+    setDisplayLimit(INITIAL_DISPLAY_LIMIT);
+  }, [search, categoryFilter, continentFilter, countryFilter, parentRegionFilter, adminTypeFilter, statusFilter, showSelectedOnly]);
+
+  // Stage 1: Category / Collection + Continent scope (used to populate Country/Status options)
+  const scopedFlags = useMemo(() => {
     const isCollection = categoryFilter.startsWith('col:');
     let collectionIdSet: Set<string> | null = null;
     if (isCollection) {
@@ -445,9 +471,103 @@ export function AddFlagsModal({
       } else if (categoryFilter !== 'All' && flag.category !== categoryFilter) {
         return false;
       }
-
       if (continentFilter !== 'All' && flag.continent !== continentFilter) {
         return false;
+      }
+      return true;
+    });
+  }, [allFlags, collections, categoryFilter, continentFilter]);
+
+  // Country options inside current category/continent scope
+  const countryOptions = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const f of scopedFlags) {
+      const c = getFlagCountryGroup(f);
+      if (c) counts.set(c, (counts.get(c) || 0) + 1);
+    }
+    return Array.from(counts.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+  }, [scopedFlags]);
+
+  // Stage 2: Country-scoped flags (used to populate Parent Region & Admin Type options)
+  const countryScopedFlags = useMemo(() => {
+    if (countryFilter === 'All') return scopedFlags;
+    return scopedFlags.filter((f) => getFlagCountryGroup(f) === countryFilter);
+  }, [scopedFlags, countryFilter]);
+
+  // Parent region options inside current country scope
+  const parentRegionOptions = useMemo(() => {
+    const counts = new Map<string, number>();
+    let noneCount = 0;
+    let hasAnyParent = false;
+    for (const f of countryScopedFlags) {
+      const p = getParentKey(f);
+      if (p) {
+        hasAnyParent = true;
+        counts.set(p, (counts.get(p) || 0) + 1);
+      } else if (isSubnationalFlag(f)) {
+        noneCount++;
+      }
+    }
+    if (!hasAnyParent) return { items: [] as [string, number][], noneCount: 0, noneLabel: 'Top-level' };
+    const noneLabel = getTopLevelLabel(
+      allFlags,
+      countryFilter === 'All' ? [] : [countryFilter]
+    );
+    return {
+      items: Array.from(counts.entries()).sort((a, b) => a[0].localeCompare(b[0])),
+      noneCount,
+      noneLabel,
+    };
+  }, [countryScopedFlags, allFlags, countryFilter]);
+
+  // Admin type options inside current country scope
+  const adminTypeOptions = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const f of countryScopedFlags) {
+      if (!isSubnationalFlag(f)) continue;
+      const t = getAdminTypeKey(f);
+      counts.set(t, (counts.get(t) || 0) + 1);
+    }
+    if (counts.size <= 1) return [] as [string, number][];
+    return Array.from(counts.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+  }, [countryScopedFlags]);
+
+  // Status options inside current country scope
+  const statusOptions = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const f of countryScopedFlags) {
+      const s = (f.status || '').trim() || 'unspecified';
+      counts.set(s, (counts.get(s) || 0) + 1);
+    }
+    if (counts.size <= 1) return [] as [string, number][];
+    return Array.from(counts.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+  }, [countryScopedFlags]);
+
+  // Final filtered flag list
+  const filteredFlags = useMemo(() => {
+    if (showSelectedOnly) {
+      return allFlags.filter((f) => selectedIds.has(f.id));
+    }
+
+    const term = search.toLowerCase().trim();
+    return countryScopedFlags.filter((flag) => {
+      if (parentRegionFilter !== 'All') {
+        const p = getParentKey(flag);
+        if (parentRegionFilter === NO_PARENT_VALUE) {
+          if (p) return false;
+        } else if (p !== parentRegionFilter) {
+          return false;
+        }
+      }
+
+      if (adminTypeFilter !== 'All') {
+        if (!isSubnationalFlag(flag)) return false;
+        if (getAdminTypeKey(flag) !== adminTypeFilter) return false;
+      }
+
+      if (statusFilter !== 'All') {
+        const s = (flag.status || '').trim() || 'unspecified';
+        if (s !== statusFilter) return false;
       }
 
       if (!term) return true;
@@ -455,12 +575,22 @@ export function AddFlagsModal({
         flag.name.toLowerCase().includes(term) ||
         flag.code.toLowerCase().includes(term) ||
         (flag.country && flag.country.toLowerCase().includes(term)) ||
+        (flag.parentRegion && flag.parentRegion.toLowerCase().includes(term)) ||
         (flag.continent && flag.continent.toLowerCase().includes(term)) ||
         (flag.aliases && flag.aliases.some((a) => a && a.toLowerCase().includes(term))) ||
         (flag.tags && flag.tags.some((t) => t && t.toLowerCase().includes(term)))
       );
     });
-  }, [allFlags, collections, search, categoryFilter, continentFilter]);
+  }, [
+    showSelectedOnly,
+    allFlags,
+    selectedIds,
+    countryScopedFlags,
+    parentRegionFilter,
+    adminTypeFilter,
+    statusFilter,
+    search,
+  ]);
 
   const selectableFiltered = useMemo(
     () => filteredFlags.filter((f) => !existingFlagIds.has(f.id)),
@@ -468,18 +598,114 @@ export function AddFlagsModal({
   );
 
   const visibleFlags = useMemo(
-    () => filteredFlags.slice(0, DISPLAY_LIMIT),
-    [filteredFlags]
+    () => filteredFlags.slice(0, displayLimit),
+    [filteredFlags, displayLimit]
   );
 
-  const toggleFlag = (id: string) => {
+  const hasSecondaryFilters =
+    countryOptions.length > 0 ||
+    parentRegionOptions.items.length > 0 ||
+    adminTypeOptions.length > 0 ||
+    statusOptions.length > 0;
+
+  const hasActiveFilters =
+    search.trim() !== '' ||
+    continentFilter !== 'All' ||
+    countryFilter !== 'All' ||
+    parentRegionFilter !== 'All' ||
+    adminTypeFilter !== 'All' ||
+    statusFilter !== 'All' ||
+    showSelectedOnly;
+
+  const handleCategoryChange = (next: string) => {
+    setCategoryFilter(next);
+    setCountryFilter('All');
+    setParentRegionFilter('All');
+    setAdminTypeFilter('All');
+    setStatusFilter('All');
+    setShowSelectedOnly(false);
+    setAnchorFlagId(null);
+  };
+
+  const handleContinentChange = (next: string) => {
+    setContinentFilter(next);
+    setCountryFilter('All');
+    setParentRegionFilter('All');
+    setAdminTypeFilter('All');
+    setStatusFilter('All');
+    setShowSelectedOnly(false);
+    setAnchorFlagId(null);
+  };
+
+  const handleCountryChange = (next: string) => {
+    setCountryFilter(next);
+    setParentRegionFilter('All');
+    setAdminTypeFilter('All');
+    setStatusFilter('All');
+    setShowSelectedOnly(false);
+    setAnchorFlagId(null);
+  };
+
+  const handleResetFilters = () => {
+    setSearch('');
+    setContinentFilter('All');
+    setCountryFilter('All');
+    setParentRegionFilter('All');
+    setAdminTypeFilter('All');
+    setStatusFilter('All');
+    setShowSelectedOnly(false);
+    setAnchorFlagId(null);
+  };
+
+  // Finder/Explorer-style click selection:
+  // - Plain click: select only this flag (or deselect if it was the sole selected flag)
+  // - Ctrl/Cmd + click: toggle this flag individually while keeping other selections
+  // - Shift + click: select contiguous range from anchor to clicked flag (additive if Ctrl/Cmd is also held)
+  const handleFlagClick = (e: React.MouseEvent, id: string) => {
     if (existingFlagIds.has(id)) return;
+    e.preventDefault();
+
+    const isCtrl = e.ctrlKey || e.metaKey;
+    const isShift = e.shiftKey;
+
+    if (isShift && anchorFlagId) {
+      const anchorIdx = visibleFlags.findIndex((f) => f.id === anchorFlagId);
+      const targetIdx = visibleFlags.findIndex((f) => f.id === id);
+
+      if (anchorIdx !== -1 && targetIdx !== -1) {
+        const start = Math.min(anchorIdx, targetIdx);
+        const end = Math.max(anchorIdx, targetIdx);
+        const rangeIds = visibleFlags
+          .slice(start, end + 1)
+          .filter((f) => !existingFlagIds.has(f.id))
+          .map((f) => f.id);
+
+        setSelectedIds((prev) => {
+          const next = isCtrl ? new Set(prev) : new Set<string>();
+          for (const rid of rangeIds) next.add(rid);
+          return next;
+        });
+        return;
+      }
+    }
+
+    if (isCtrl) {
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        if (next.has(id)) next.delete(id);
+        else next.add(id);
+        return next;
+      });
+      setAnchorFlagId(id);
+      return;
+    }
+
+    // Plain click
     setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
+      if (prev.size === 1 && prev.has(id)) return new Set();
+      return new Set([id]);
     });
+    setAnchorFlagId(id);
   };
 
   const handleSelectAllFiltered = () => {
@@ -492,7 +718,11 @@ export function AddFlagsModal({
     });
   };
 
-  const handleClearSelection = () => setSelectedIds(new Set());
+  const handleClearSelection = () => {
+    setSelectedIds(new Set());
+    setAnchorFlagId(null);
+    if (showSelectedOnly) setShowSelectedOnly(false);
+  };
 
   const handleConfirm = () => {
     if (selectedIds.size > 0) {
@@ -505,7 +735,7 @@ export function AddFlagsModal({
     <>
       <div className="fixed inset-0 z-[60] bg-zinc-900/50 backdrop-blur-sm" onClick={onClose} />
       <div className="fixed inset-0 z-[60] flex items-center justify-center pointer-events-none p-3 sm:p-6">
-        <div className="bg-white dark:bg-zinc-900 w-full max-w-4xl h-[85vh] rounded-2xl shadow-2xl border border-zinc-200 dark:border-zinc-800 pointer-events-auto overflow-hidden flex flex-col">
+        <div className="bg-white dark:bg-zinc-900 w-full max-w-5xl h-[88vh] rounded-2xl shadow-2xl border border-zinc-200 dark:border-zinc-800 pointer-events-auto overflow-hidden flex flex-col">
           {/* Header */}
           <div className="flex items-center justify-between px-5 py-3.5 border-b border-zinc-200 dark:border-zinc-800 shrink-0">
             <div>
@@ -513,7 +743,7 @@ export function AddFlagsModal({
                 Add Flags to Tier List
               </h3>
               <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                Click flags to select them, or filter by category, continent, or collection.
+                Selections persist when you switch filters, so you can combine multiple regions or countries.
               </p>
             </div>
             <button
@@ -525,79 +755,195 @@ export function AddFlagsModal({
             </button>
           </div>
 
-          {/* Filters */}
-          <div className="px-5 py-3 border-b border-zinc-100 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-900/60 flex flex-col sm:flex-row gap-2.5 shrink-0">
-            <div className="relative flex-1">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-400" />
-              <input
-                ref={searchRef}
-                type="text"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search flags by name, code, country, tag..."
-                className="w-full pl-9 pr-8 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs sm:text-sm text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
-              />
-              {search && (
-                <button
-                  type="button"
-                  onClick={() => setSearch('')}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-600 cursor-pointer"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              )}
+          {/* Primary Filters */}
+          <div className="px-5 py-3 border-b border-zinc-100 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-900/60 flex flex-col gap-2.5 shrink-0">
+            <div className="flex flex-col sm:flex-row gap-2">
+              <div className="relative flex-1">
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-400" />
+                <input
+                  ref={searchRef}
+                  type="text"
+                  value={search}
+                  onChange={(e) => {
+                    setSearch(e.target.value);
+                    if (showSelectedOnly) setShowSelectedOnly(false);
+                  }}
+                  placeholder="Search flags by name, code, country, region, tag..."
+                  className="w-full pl-9 pr-8 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs sm:text-sm text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+                />
+                {search && (
+                  <button
+                    type="button"
+                    onClick={() => setSearch('')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-600 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <select
+                value={categoryFilter}
+                onChange={(e) => handleCategoryChange(e.target.value)}
+                className="px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs sm:text-sm text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+              >
+                <option value="All">All Categories</option>
+                {ALL_CATEGORIES.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+                {collections.length > 0 && (
+                  <optgroup label="Collections">
+                    {collections.map((col) => (
+                      <option key={col.id} value={`col:${col.id}`}>
+                        📁 {col.name} ({col.flagIds.length})
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+              </select>
+
+              <select
+                value={continentFilter}
+                onChange={(e) => handleContinentChange(e.target.value)}
+                className="px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs sm:text-sm text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+              >
+                <option value="All">All Continents</option>
+                {ALL_CONTINENTS.map((cont) => (
+                  <option key={cont} value={cont}>
+                    {cont}
+                  </option>
+                ))}
+              </select>
             </div>
 
-            <select
-              value={categoryFilter}
-              onChange={(e) => setCategoryFilter(e.target.value)}
-              className="px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs sm:text-sm text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
-            >
-              <option value="All">All Categories</option>
-              {ALL_CATEGORIES.map((cat) => (
-                <option key={cat} value={cat}>
-                  {cat}
-                </option>
-              ))}
-              {collections.length > 0 && (
-                <optgroup label="Collections">
-                  {collections.map((col) => (
-                    <option key={col.id} value={`col:${col.id}`}>
-                      📁 {col.name} ({col.flagIds.length})
-                    </option>
-                  ))}
-                </optgroup>
-              )}
-            </select>
+            {/* Secondary dynamic filters (Country / Region / Admin Type / Status) */}
+            {hasSecondaryFilters && (
+              <div className="flex flex-wrap items-center gap-2">
+                {countryOptions.length > 0 && (
+                  <select
+                    value={countryFilter}
+                    onChange={(e) => handleCountryChange(e.target.value)}
+                    className="px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/40 max-w-[220px]"
+                  >
+                    <option value="All">All Countries ({countryOptions.length})</option>
+                    {countryOptions.map(([country, count]) => (
+                      <option key={country} value={country}>
+                        {country} ({count})
+                      </option>
+                    ))}
+                  </select>
+                )}
 
-            <select
-              value={continentFilter}
-              onChange={(e) => setContinentFilter(e.target.value)}
-              className="px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs sm:text-sm text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
-            >
-              <option value="All">All Continents</option>
-              {ALL_CONTINENTS.map((cont) => (
-                <option key={cont} value={cont}>
-                  {cont}
-                </option>
-              ))}
-            </select>
+                {parentRegionOptions.items.length > 0 && (
+                  <select
+                    value={parentRegionFilter}
+                    onChange={(e) => {
+                      setParentRegionFilter(e.target.value);
+                      setShowSelectedOnly(false);
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/40 max-w-[230px]"
+                  >
+                    <option value="All">All Regions</option>
+                    {parentRegionOptions.noneCount > 0 && (
+                      <option value={NO_PARENT_VALUE}>
+                        {parentRegionOptions.noneLabel} ({parentRegionOptions.noneCount})
+                      </option>
+                    )}
+                    {parentRegionOptions.items.map(([region, count]) => (
+                      <option key={region} value={region}>
+                        {region} ({count})
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                {adminTypeOptions.length > 0 && (
+                  <select
+                    value={adminTypeFilter}
+                    onChange={(e) => {
+                      setAdminTypeFilter(e.target.value);
+                      setShowSelectedOnly(false);
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/40 capitalize"
+                  >
+                    <option value="All">All Types</option>
+                    {adminTypeOptions.map(([type, count]) => (
+                      <option key={type} value={type} className="capitalize">
+                        {type} ({count})
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                {statusOptions.length > 0 && (
+                  <select
+                    value={statusFilter}
+                    onChange={(e) => {
+                      setStatusFilter(e.target.value);
+                      setShowSelectedOnly(false);
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/40 capitalize"
+                  >
+                    <option value="All">All Statuses</option>
+                    {statusOptions.map(([status, count]) => (
+                      <option key={status} value={status} className="capitalize">
+                        {status} ({count})
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                {hasActiveFilters && (
+                  <button
+                    type="button"
+                    onClick={handleResetFilters}
+                    className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    Reset filters
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Selection utility bar */}
           <div className="px-5 py-2 border-b border-zinc-100 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
-            <span className="text-zinc-500 dark:text-zinc-400">
-              Showing {visibleFlags.length} of {filteredFlags.length} flags
-              {selectableFiltered.length > 0 && ` (${selectableFiltered.length} not yet added)`}
-            </span>
-            <div className="flex items-center gap-2">
-              {selectableFiltered.length > 0 && (
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-zinc-500 dark:text-zinc-400">
+              <span>
+                Showing {visibleFlags.length} of {filteredFlags.length} flags
+                {!showSelectedOnly &&
+                  selectableFiltered.length > 0 &&
+                  ` (${selectableFiltered.length} available)`}
+              </span>
+              <span className="hidden md:inline text-zinc-400 dark:text-zinc-500">
+                Click: select · Ctrl/⌘+Click: toggle · Shift+Click: range
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3">
+              {selectedIds.size > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowSelectedOnly((v) => !v)}
+                  className={`px-2 py-0.5 rounded-md font-semibold transition-colors cursor-pointer ${
+                    showSelectedOnly
+                      ? 'bg-indigo-600 text-white'
+                      : 'bg-indigo-50 dark:bg-indigo-950/50 text-indigo-600 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/50'
+                  }`}
+                >
+                  {showSelectedOnly ? 'Back to filters' : `View selected (${selectedIds.size})`}
+                </button>
+              )}
+              {!showSelectedOnly && selectableFiltered.length > 0 && (
                 <button
                   type="button"
                   onClick={handleSelectAllFiltered}
                   className="text-indigo-600 dark:text-indigo-400 font-semibold hover:underline cursor-pointer"
                 >
-                  Select all matching ({selectableFiltered.length})
+                  + Select all matching ({selectableFiltered.length})
                 </button>
               )}
               {selectedIds.size > 0 && (
@@ -613,12 +959,12 @@ export function AddFlagsModal({
           </div>
 
           {/* Flag Grid */}
-          <div className="flex-1 overflow-y-auto p-4 sm:p-5">
+          <div className="flex-1 overflow-y-auto p-4 sm:p-5 select-none">
             {visibleFlags.length === 0 ? (
               <div className="h-full flex flex-col items-center justify-center text-center py-12">
                 <FolderHeart className="w-8 h-8 text-zinc-300 dark:text-zinc-600 mb-2" />
                 <p className="text-sm font-medium text-zinc-500 dark:text-zinc-400">
-                  No flags match your filters.
+                  {showSelectedOnly ? 'No flags selected yet.' : 'No flags match your filters.'}
                 </p>
               </div>
             ) : (
@@ -627,12 +973,13 @@ export function AddFlagsModal({
                   {visibleFlags.map((flag) => {
                     const alreadyAdded = existingFlagIds.has(flag.id);
                     const isSelected = selectedIds.has(flag.id);
+                    const subtitle = flag.parentRegion || (flag.country && flag.country !== flag.name ? flag.country : '');
                     return (
                       <button
                         key={flag.id}
                         type="button"
                         disabled={alreadyAdded}
-                        onClick={() => toggleFlag(flag.id)}
+                        onClick={(e) => handleFlagClick(e, flag.id)}
                         className={`relative rounded-xl overflow-hidden border text-left transition-all flex flex-col ${
                           alreadyAdded
                             ? 'opacity-45 border-zinc-200 dark:border-zinc-700 cursor-not-allowed'
@@ -642,12 +989,17 @@ export function AddFlagsModal({
                         }`}
                       >
                         <div className="aspect-[3/2] bg-zinc-100 dark:bg-zinc-900 flex items-center justify-center p-1.5 w-full">
-                          <FlagImage flag={flag} className="w-full h-full object-contain" />
+                          <FlagImage flag={flag} className="w-full h-full object-contain pointer-events-none" />
                         </div>
                         <div className="px-2 py-1.5 border-t border-zinc-100 dark:border-zinc-700/60 w-full">
                           <p className="text-[10px] font-bold text-zinc-800 dark:text-zinc-100 truncate">
                             {flag.name}
                           </p>
+                          {subtitle && (
+                            <p className="text-[9px] text-zinc-400 dark:text-zinc-500 truncate">
+                              {subtitle}
+                            </p>
+                          )}
                         </div>
                         {isSelected && (
                           <div className="absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-indigo-600 text-white flex items-center justify-center shadow-sm">
@@ -663,10 +1015,16 @@ export function AddFlagsModal({
                     );
                   })}
                 </div>
-                {filteredFlags.length > DISPLAY_LIMIT && (
-                  <p className="text-center text-xs text-zinc-400 dark:text-zinc-500 mt-4">
-                    Showing first {DISPLAY_LIMIT} results. Narrow your search or select all matching above.
-                  </p>
+                {filteredFlags.length > displayLimit && (
+                  <div className="flex justify-center mt-5">
+                    <button
+                      type="button"
+                      onClick={() => setDisplayLimit((n) => n + 200)}
+                      className="px-4 py-2 rounded-xl text-xs font-semibold border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-700 transition-colors cursor-pointer"
+                    >
+                      Show more ({filteredFlags.length - displayLimit} remaining)
+                    </button>
+                  </div>
                 )}
               </>
             )}

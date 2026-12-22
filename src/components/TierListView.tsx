@@ -12,7 +12,7 @@ import {
   Tag,
   Check,
   Palette,
-  Eye,
+  Move,
   GripVertical,
 } from 'lucide-react';
 import { useFlags } from '../contexts/FlagsContext';
@@ -411,14 +411,10 @@ export function TierListView() {
         onDrop={(e) => handleFlagDrop(e, zoneId, flag.id)}
         onClick={(e) => {
           e.stopPropagation();
-          if (selectedMoveFlagId === flag.id) {
-            setSelectedMoveFlagId(null);
-          } else {
-            setSelectedMoveFlagId(flag.id);
-          }
+          setInspectFlagId(flag.id);
         }}
         title={flag.name}
-        className={`group relative select-none cursor-grab active:cursor-grabbing rounded-xl bg-white dark:bg-zinc-800 border transition-all flex flex-col overflow-hidden ${
+        className={`group relative select-none cursor-pointer active:cursor-grabbing rounded-xl bg-white dark:bg-zinc-800 border transition-all flex flex-col overflow-hidden ${
           showLabels ? 'w-[88px] sm:w-[100px]' : 'w-[80px] sm:w-[92px]'
         } ${
           isDragging
@@ -447,18 +443,28 @@ export function TierListView() {
         )}
 
         {/* Quick hover actions */}
-        <div className="absolute top-0.5 right-0.5 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+        <div
+          className={`absolute top-0.5 right-0.5 flex items-center gap-0.5 transition-opacity ${
+            isSelected
+              ? 'opacity-100'
+              : 'opacity-0 group-hover:opacity-100 focus-within:opacity-100'
+          }`}
+        >
           <button
             type="button"
             onClick={(e) => {
               e.stopPropagation();
-              setInspectFlagId(flag.id);
+              setSelectedMoveFlagId((prev) => (prev === flag.id ? null : flag.id));
             }}
-            className="p-1 rounded-md bg-white/90 dark:bg-zinc-900/90 text-zinc-500 hover:text-indigo-600 dark:hover:text-indigo-400 shadow-xs cursor-pointer"
-            title="Inspect flag"
-            aria-label={`Inspect ${flag.name}`}
+            className={`p-1 rounded-md shadow-xs cursor-pointer transition-colors ${
+              isSelected
+                ? 'bg-indigo-600 text-white hover:bg-indigo-700'
+                : 'bg-white/90 dark:bg-zinc-900/90 text-zinc-500 hover:text-indigo-600 dark:hover:text-indigo-400'
+            }`}
+            title={isSelected ? 'Cancel move' : 'Move to tier'}
+            aria-label={isSelected ? `Cancel moving ${flag.name}` : `Move ${flag.name} to a tier`}
           >
-            <Eye className="w-3 h-3" />
+            <Move className="w-3 h-3" />
           </button>
           <button
             type="button"
@@ -833,23 +839,17 @@ export function TierListView() {
           </div>
 
           {activeList.unrankedFlagIds.length === 0 ? (
-            <div className="py-10 text-center flex flex-col items-center justify-center gap-2">
-              <p className="text-sm font-medium text-zinc-500 dark:text-zinc-400">
+            <div className="py-10 text-center flex flex-col items-center justify-center">
+              <p className="text-zinc-500 dark:text-zinc-400 text-sm sm:text-base font-medium">
                 {totalFlags === 0
                   ? 'No flags in this tier list yet.'
                   : 'All flags have been ranked!'}
               </p>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setIsAddingFlags(true);
-                }}
-                className="mt-1 inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white transition-colors cursor-pointer"
-              >
-                <Plus className="w-4 h-4" />
-                Add Flags from Dictionary
-              </button>
+              {totalFlags === 0 && (
+                <p className="text-zinc-400 dark:text-zinc-500 text-xs sm:text-sm mt-1">
+                  Use the Add Flags button above to get started.
+                </p>
+              )}
             </div>
           ) : filteredUnrankedFlags.length === 0 ? (
             <div className="py-8 text-center text-xs text-zinc-500 dark:text-zinc-400">
@@ -960,23 +960,13 @@ export function TierListView() {
       )}
 
       {tierLists.length === 0 ? (
-        <div className="text-center py-24 flex flex-col items-center justify-center flex-1 my-auto gap-3">
-          <div className="p-4 rounded-2xl bg-indigo-50 dark:bg-indigo-950/40 text-indigo-500">
-            <ListOrdered className="w-10 h-10" />
-          </div>
-          <p className="text-zinc-700 dark:text-zinc-200 text-base sm:text-lg font-bold">
-            No tier lists yet
+        <div className="text-center py-24 flex flex-col items-center justify-center flex-1 my-auto">
+          <p className="text-zinc-500 dark:text-zinc-400 text-base sm:text-lg font-medium">
+            No tier lists yet.
           </p>
-          <p className="text-zinc-400 dark:text-zinc-500 text-sm max-w-sm">
-            Pick how many tiers you want, customize their names and colors, and start ranking your favorite flags.
+          <p className="text-zinc-400 dark:text-zinc-500 text-sm mt-1">
+            Create one to start ranking flags.
           </p>
-          <button
-            onClick={() => setIsCreating(true)}
-            className="mt-2 flex items-center gap-2 px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-bold rounded-xl transition-all shadow-sm hover:shadow cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            Create Your First Tier List
-          </button>
         </div>
       ) : filteredLists.length === 0 ? (
         <div className="text-center py-24 flex flex-col items-center justify-center flex-1 my-auto">
