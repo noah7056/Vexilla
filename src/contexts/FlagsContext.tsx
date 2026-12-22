@@ -1346,7 +1346,9 @@ export function FlagsProvider({ children }: { children: React.ReactNode }) {
     try {
       localStorage.setItem(PARENT_LINKS_KEY, JSON.stringify(next));
     } catch {}
-    setDoc(doc(db, 'custom_parent_links', 'all'), { links: next }).catch(() => {});
+    setDoc(doc(db, 'custom_parent_links', 'all'), { links: next }).catch((err) => {
+      console.warn('Failed to save parent links to Firestore:', err);
+    });
   };
 
   const setParentLink = (country: string, phantom: string, grandparent: string | null) => {

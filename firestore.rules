@@ -31,5 +31,9 @@ service cloud.firestore {
     match /custom_sections/{docId} {
       allow read, write: if true;
     }
+
+    match /custom_parent_links/{docId} {
+      allow read, write: if true;
+    }
   }
 }

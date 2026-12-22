@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect, Fragment } from 'react';
+import { useState, useMemo, useEffect, Fragment, ReactNode } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   Search,
@@ -44,6 +44,7 @@ import {
 import {
   AdminTypeFilter,
   SUBNATIONAL_CATEGORIES,
+  getAncestorChain,
   getParentChainLabel,
   getSubnationalCountry,
   getTopLevelLabel,
@@ -541,57 +542,191 @@ export function FlagDictionary({ progress }: FlagDictionaryProps) {
     return parentScopeCountries.length === 1 || hasActiveParents;
   }, [selectedCategories, parentScopeCountries, hasActiveParents]);
 
-  // Build grouped sections from ALL filteredFlags (before pagination) so
-  // top-level regions/states always appear together first instead of being
-  // mixed with lower-level subdivisions from an alphabetical slice.
-  const groupedSections = useMemo(() => {
+  // Build hierarchical grouped sections from ALL filteredFlags (before
+  // pagination) so top-level regions/states appear first with their direct
+  // child dropdowns nested underneath. Deeper subdivisions stay hidden until
+  // their parent dropdown is opened.
+  const groupedSectionRoots = useMemo(() => {
     if (!groupByParent) return null;
     if (!canGroupByParent) return null;
     const multiCountry = new Set(filteredFlags.map((f) => getSubnationalCountry(f))).size > 1;
-    const groups = new Map<string, { key: string; title: string; country: string; parent: string; depth: number; flags: Flag[] }>();
-    filteredFlags.forEach((f) => {
-      const country = getSubnationalCountry(f);
-      const parent = (f.parentRegion || '').trim();
+    type GroupDraft = {
+      key: string;
+      shortTitle: string;
+      fullTitle: string;
+      country: string;
+      parent: string;
+      parentKey: string | null;
+      depth: number;
+      flags: Flag[];
+      childKeys: string[];
+    };
+    const groups = new Map<string, GroupDraft>();
+
+    const ensureNode = (
+      country: string,
+      parent: string,
+      chain: string[],
+      ancestorIdx: number
+    ): GroupDraft => {
       const key = `${country}|||${parent}`;
       let g = groups.get(key);
       if (!g) {
-        // Section header shows the full chain (e.g. "Harris County • Texas")
-        // so nested cities read in context; depth sorts states before counties.
-        const chain = parent ? getParentChainLabel(f, FLAGS, parentLinks) : '';
-        const label = parent ? (chain || parent) : getTopLevelLabel(filteredFlags, []);
-        const title = multiCountry ? `${label} · ${country}` : label;
-        const depth = parent ? (chain ? chain.split('•').length : 1) : 0;
-        g = { key, title, country, parent, depth, flags: [] };
+        const remainingChain = parent ? chain.slice(ancestorIdx) : [];
+        const fullLabel = parent ? (remainingChain.join(' • ') || parent) : getTopLevelLabel(filteredFlags, []);
+        const shortLabel = parent || getTopLevelLabel(filteredFlags, []);
+        const depth = parent ? Math.max(1, remainingChain.length) : 0;
+        let parentKey: string | null = null;
+        if (parent) {
+          if (remainingChain.length > 1) {
+            parentKey = `${country}|||${remainingChain[1]}`;
+          } else {
+            parentKey = `${country}|||`;
+          }
+        }
+        g = {
+          key,
+          shortTitle: multiCountry ? `${shortLabel} · ${country}` : shortLabel,
+          fullTitle: multiCountry ? `${fullLabel} · ${country}` : fullLabel,
+          country,
+          parent,
+          parentKey,
+          depth,
+          flags: [],
+          childKeys: [],
+        };
         groups.set(key, g);
       }
-      g.flags.push(f);
+      return g;
+    };
+
+    filteredFlags.forEach((f) => {
+      const country = getSubnationalCountry(f);
+      const parent = (f.parentRegion || '').trim();
+      const chain = parent ? getAncestorChain(f, FLAGS, parentLinks) : [];
+      const leafGroup = ensureNode(country, parent, chain, 0);
+      leafGroup.flags.push(f);
+      // Ensure intermediate ancestor container nodes exist so e.g. a state
+      // with only nested county->city flags still appears as a state dropdown.
+      for (let i = 1; i < chain.length; i++) {
+        ensureNode(country, chain[i], chain, i);
+      }
     });
-    return Array.from(groups.values()).sort((a, b) => {
+
+    const sortDrafts = (a: GroupDraft, b: GroupDraft) => {
       if (a.country !== b.country) return a.country.localeCompare(b.country);
       if (a.depth !== b.depth) return a.depth - b.depth;
       if (!a.parent && b.parent) return -1;
       if (a.parent && !b.parent) return 1;
       return a.parent.localeCompare(b.parent);
+    };
+
+    const roots: GroupDraft[] = [];
+    groups.forEach((g) => {
+      if (g.parentKey && groups.has(g.parentKey) && g.parentKey !== g.key) {
+        groups.get(g.parentKey)!.childKeys.push(g.key);
+      } else {
+        roots.push(g);
+      }
     });
+
+    groups.forEach((g) => {
+      if (g.childKeys.length > 1) {
+        g.childKeys.sort((ka, kb) => sortDrafts(groups.get(ka)!, groups.get(kb)!));
+      }
+    });
+    roots.sort(sortDrafts);
+
+    const totalMemo = new Map<string, number>();
+    const computeTotal = (key: string, visiting: Set<string>): number => {
+      if (visiting.has(key)) return 0;
+      if (totalMemo.has(key)) return totalMemo.get(key)!;
+      const node = groups.get(key);
+      if (!node) return 0;
+      visiting.add(key);
+      let sum = node.flags.length;
+      node.childKeys.forEach((ck) => {
+        sum += computeTotal(ck, visiting);
+      });
+      visiting.delete(key);
+      totalMemo.set(key, sum);
+      return sum;
+    };
+
+    type SectionNode = {
+      key: string;
+      title: string;
+      country: string;
+      parent: string;
+      depth: number;
+      flags: Flag[];
+      totalSubtreeCount: number;
+      children: SectionNode[];
+    };
+
+    const buildTree = (draft: GroupDraft, isRoot: boolean, visiting: Set<string>): SectionNode => {
+      visiting.add(draft.key);
+      const children: SectionNode[] = [];
+      draft.childKeys.forEach((ck) => {
+        if (visiting.has(ck)) return;
+        const child = groups.get(ck);
+        if (child) children.push(buildTree(child, false, visiting));
+      });
+      visiting.delete(draft.key);
+      return {
+        key: draft.key,
+        title: isRoot ? draft.fullTitle : draft.shortTitle,
+        country: draft.country,
+        parent: draft.parent,
+        depth: draft.depth,
+        flags: draft.flags,
+        totalSubtreeCount: computeTotal(draft.key, new Set()),
+        children,
+      };
+    };
+
+    return roots.map((r) => buildTree(r, true, new Set()));
   }, [filteredFlags, groupByParent, canGroupByParent, FLAGS, parentLinks]);
 
+  type DisplayedSection = {
+    key: string;
+    title: string;
+    country: string;
+    parent: string;
+    depth: number;
+    flags: Flag[];
+    isExpanded: boolean;
+    totalCount: number;
+    totalSubtreeCount: number;
+    shownFlags: Flag[];
+    shownCount: number;
+    isTruncated: boolean;
+    children: DisplayedSection[];
+  };
+
   const displayedSections = useMemo(() => {
-    if (!groupedSections) return null;
-    const hasTopLevel = groupedSections.some((s) => s.depth === 0);
+    if (!groupedSectionRoots) return null;
+    const hasTopLevel = groupedSectionRoots.some((s) => s.depth === 0);
     let remainingBudget = displayedCount;
 
-    return groupedSections.map((section, idx) => {
+    const resolveNode = (
+      section: (typeof groupedSectionRoots)[number],
+      isRoot: boolean,
+      idx: number
+    ): DisplayedSection => {
       const hasOverride = section.key in sectionExpandedOverrides;
       const isExpanded = hasOverride
         ? sectionExpandedOverrides[section.key]
-        : (hasTopLevel ? section.depth === 0 : idx === 0);
+        : isRoot
+          ? (hasTopLevel ? section.depth === 0 : idx === 0)
+          : false;
       const isFullyExpanded =
         fullyExpandedSections.has(section.key) ||
         itemsPerPage === 'All' ||
         (hasOverride && sectionExpandedOverrides[section.key]);
 
       let visibleInSection: Flag[] = [];
-      if (isExpanded) {
+      if (isExpanded && section.flags.length > 0) {
         if (isFullyExpanded) {
           visibleInSection = section.flags;
         } else {
@@ -601,32 +736,58 @@ export function FlagDictionary({ progress }: FlagDictionaryProps) {
         }
       }
 
+      const resolvedChildren = isExpanded
+        ? section.children.map((child, ci) => resolveNode(child, false, ci))
+        : [];
+
       return {
-        ...section,
+        key: section.key,
+        title: section.title,
+        country: section.country,
+        parent: section.parent,
+        depth: section.depth,
+        flags: section.flags,
         isExpanded,
         totalCount: section.flags.length,
+        totalSubtreeCount: section.totalSubtreeCount,
         shownFlags: visibleInSection,
         shownCount: visibleInSection.length,
         isTruncated: isExpanded && visibleInSection.length < section.flags.length,
+        children: resolvedChildren,
       };
-    });
-  }, [groupedSections, sectionExpandedOverrides, fullyExpandedSections, displayedCount, itemsPerPage]);
+    };
+
+    return groupedSectionRoots.map((section, idx) => resolveNode(section, true, idx));
+  }, [groupedSectionRoots, sectionExpandedOverrides, fullyExpandedSections, displayedCount, itemsPerPage]);
+
+  const flatVisibleSections = useMemo(() => {
+    if (!displayedSections) return null;
+    const out: DisplayedSection[] = [];
+    const walk = (list: DisplayedSection[]) => {
+      list.forEach((s) => {
+        out.push(s);
+        if (s.isExpanded && s.children.length > 0) walk(s.children);
+      });
+    };
+    walk(displayedSections);
+    return out;
+  }, [displayedSections]);
 
   const totalShownCount = useMemo(() => {
-    if (displayedSections) {
-      return displayedSections.reduce((sum, s) => sum + s.shownCount, 0);
+    if (flatVisibleSections) {
+      return flatVisibleSections.reduce((sum, s) => sum + s.shownCount, 0);
     }
     return visibleFlags.length;
-  }, [displayedSections, visibleFlags]);
+  }, [flatVisibleSections, visibleFlags]);
 
   const hasTruncatedExpandedSection = useMemo(
-    () => Boolean(displayedSections?.some((s) => s.isTruncated)),
-    [displayedSections]
+    () => Boolean(flatVisibleSections?.some((s) => s.isTruncated)),
+    [flatVisibleSections]
   );
 
   const hasCollapsedSection = useMemo(
-    () => Boolean(displayedSections?.some((s) => !s.isExpanded)),
-    [displayedSections]
+    () => Boolean(flatVisibleSections?.some((s) => !s.isExpanded)),
+    [flatVisibleSections]
   );
 
   const toggleSectionExpanded = (key: string, currentExpanded: boolean) => {
@@ -1091,14 +1252,14 @@ export function FlagDictionary({ progress }: FlagDictionaryProps) {
           : visibleFlags.length < filteredFlags.length;
 
         const handleLoadMore = () => {
-          if (displayedSections) {
+          if (flatVisibleSections) {
             if (hasTruncatedExpandedSection) {
               setDisplayedCount((prev) => prev + (itemsPerPage === 'All' ? filteredFlags.length : itemsPerPage));
             } else {
-              // All expanded sections are already showing every flag; expand the remaining collapsed sections.
+              // All expanded sections are already showing every flag; expand the currently visible collapsed sections.
               setSectionExpandedOverrides((prev) => {
                 const next = { ...prev };
-                displayedSections.forEach((s) => {
+                flatVisibleSections.forEach((s) => {
                   if (!s.isExpanded) next[s.key] = true;
                 });
                 return next;
@@ -1109,54 +1270,76 @@ export function FlagDictionary({ progress }: FlagDictionaryProps) {
           }
         };
 
+        const renderSectionNode = (section: typeof displayedSections extends (infer T)[] | null ? T : never, isNested = false): ReactNode => {
+          const badgeCount = section.totalCount === 0
+            ? `${section.totalSubtreeCount}`
+            : section.isTruncated
+              ? `${section.shownCount} of ${section.totalCount}`
+              : section.totalSubtreeCount > section.totalCount
+                ? `${section.totalCount} · ${section.totalSubtreeCount} total`
+                : `${section.totalCount}`;
+
+          return (
+            <section
+              key={section.key}
+              className={`space-y-3 ${isNested ? 'pl-3 sm:pl-4 border-l-2 border-zinc-200 dark:border-zinc-700/70' : ''}`}
+            >
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => toggleSectionExpanded(section.key, section.isExpanded)}
+                  aria-expanded={section.isExpanded}
+                  className="flex items-center gap-2 text-left group/header cursor-pointer py-1 pr-2 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800/70 transition-colors"
+                >
+                  {section.isExpanded ? (
+                    <ChevronDown className="w-4 h-4 text-zinc-400 group-hover/header:text-zinc-600 dark:group-hover/header:text-zinc-200 flex-shrink-0" />
+                  ) : (
+                    <ChevronRight className="w-4 h-4 text-zinc-400 group-hover/header:text-zinc-600 dark:group-hover/header:text-zinc-200 flex-shrink-0" />
+                  )}
+                  <span className="text-xs font-bold uppercase tracking-wider text-zinc-600 dark:text-zinc-300 group-hover/header:text-zinc-900 dark:group-hover/header:text-white">
+                    {section.title}
+                  </span>
+                  <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-zinc-200 dark:bg-zinc-700 text-zinc-700 dark:text-zinc-200 font-bold">
+                    {badgeCount}
+                  </span>
+                </button>
+
+                <span className="flex-1 h-px bg-zinc-200 dark:bg-zinc-700" />
+
+                {(section.isTruncated || (!section.isExpanded && section.totalCount > 0)) && (
+                  <button
+                    type="button"
+                    onClick={() => showAllInSection(section.key)}
+                    className="text-[11px] font-semibold px-2.5 py-1 rounded-lg text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 transition-colors cursor-pointer flex-shrink-0"
+                  >
+                    Show all {section.totalCount}
+                  </button>
+                )}
+              </div>
+
+              {section.isExpanded && (
+                <div className="space-y-4">
+                  {section.shownFlags.length > 0 && (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3.5 sm:gap-4">
+                      {section.shownFlags.map((flag) => renderFlagCard(flag))}
+                    </div>
+                  )}
+                  {section.children.length > 0 && (
+                    <div className="space-y-2.5">
+                      {section.children.map((child) => renderSectionNode(child, true))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </section>
+          );
+        };
+
         return (
           <div className="pb-20">
             {displayedSections ? (
               <div className="space-y-4">
-                {displayedSections.map((section) => (
-                  <section key={section.key} className="space-y-3">
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => toggleSectionExpanded(section.key, section.isExpanded)}
-                        aria-expanded={section.isExpanded}
-                        className="flex items-center gap-2 text-left group/header cursor-pointer py-1 pr-2 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800/70 transition-colors"
-                      >
-                        {section.isExpanded ? (
-                          <ChevronDown className="w-4 h-4 text-zinc-400 group-hover/header:text-zinc-600 dark:group-hover/header:text-zinc-200 flex-shrink-0" />
-                        ) : (
-                          <ChevronRight className="w-4 h-4 text-zinc-400 group-hover/header:text-zinc-600 dark:group-hover/header:text-zinc-200 flex-shrink-0" />
-                        )}
-                        <span className="text-xs font-bold uppercase tracking-wider text-zinc-600 dark:text-zinc-300 group-hover/header:text-zinc-900 dark:group-hover/header:text-white">
-                          {section.title}
-                        </span>
-                        <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-zinc-200 dark:bg-zinc-700 text-zinc-700 dark:text-zinc-200 font-bold">
-                          {section.isTruncated
-                            ? `${section.shownCount} of ${section.totalCount}`
-                            : `${section.totalCount}`}
-                        </span>
-                      </button>
-
-                      <span className="flex-1 h-px bg-zinc-200 dark:bg-zinc-700" />
-
-                      {(section.isTruncated || !section.isExpanded) && (
-                        <button
-                          type="button"
-                          onClick={() => showAllInSection(section.key)}
-                          className="text-[11px] font-semibold px-2.5 py-1 rounded-lg text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 transition-colors cursor-pointer flex-shrink-0"
-                        >
-                          Show all {section.totalCount}
-                        </button>
-                      )}
-                    </div>
-
-                    {section.isExpanded && (
-                      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3.5 sm:gap-4">
-                        {section.shownFlags.map((flag) => renderFlagCard(flag))}
-                      </div>
-                    )}
-                  </section>
-                ))}
+                {displayedSections.map((section) => renderSectionNode(section, false))}
               </div>
             ) : (
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3.5 sm:gap-4">
