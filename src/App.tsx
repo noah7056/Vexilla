@@ -14,9 +14,10 @@ const AtlasView = lazy(() => import('./components/AtlasView').then((m) => ({ def
 const Quiz = lazy(() => import('./components/Quiz').then((m) => ({ default: m.Quiz })));
 const ProgressTracker = lazy(() => import('./components/ProgressTracker').then((m) => ({ default: m.ProgressTracker })));
 const CollectionsView = lazy(() => import('./components/CollectionsView').then((m) => ({ default: m.CollectionsView })));
+const TierListView = lazy(() => import('./components/TierListView').then((m) => ({ default: m.TierListView })));
 import { useProgress } from './hooks/useProgress';
 import { AdminProvider, useAdmin } from './contexts/AdminContext';
-import { Globe2, BookOpen, BrainCircuit, BarChart3, Moon, Sun, Droplets, TreePine, Flame, Sparkles, Palette, FolderHeart, Lock, Unlock, X, Map as MapIcon } from 'lucide-react';
+import { Globe2, BookOpen, BrainCircuit, BarChart3, Moon, Sun, Droplets, TreePine, Flame, Sparkles, Palette, FolderHeart, ListOrdered, Lock, Unlock, X, Map as MapIcon } from 'lucide-react';
 import { ATLAS_FOCUS_EVENT } from './lib/atlasBus';
 
 type ThemeId = 'daylight' | 'twilight' | 'midnight' | 'ocean' | 'forest' | 'sunset' | 'lavender';
@@ -152,6 +153,7 @@ function AppInner() {
     { id: 'dictionary', label: 'Dictionary', icon: <Globe2 className="w-5 h-5" /> },
     { id: 'atlas', label: 'Atlas', icon: <MapIcon className="w-5 h-5" /> },
     { id: 'collections', label: 'Collections', icon: <FolderHeart className="w-5 h-5" /> },
+    { id: 'tierlists', label: 'Tier Lists', icon: <ListOrdered className="w-5 h-5" /> },
     { id: 'flashcards', label: 'Flashcards', icon: <BookOpen className="w-5 h-5" /> },
     { id: 'quiz', label: 'Quiz', icon: <BrainCircuit className="w-5 h-5" /> },
     { id: 'progress', label: 'Progress', icon: <BarChart3 className="w-5 h-5" /> },
@@ -194,7 +196,7 @@ function AppInner() {
                   key={item.id}
                   id={`nav-${item.id}`}
                   onClick={() => setView(item.id)}
-                  className={`flex items-center gap-2 px-4 py-1.5 rounded-full text-sm font-medium transition-all ${
+                  className={`flex items-center gap-1.5 px-3 lg:px-4 py-1.5 rounded-full text-sm font-medium whitespace-nowrap transition-all ${
                     view === item.id 
                       ? 'bg-white dark:bg-zinc-700 text-zinc-900 dark:text-white shadow-sm' 
                       : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white'
@@ -258,6 +260,7 @@ function AppInner() {
               }
             >
               {view === 'collections' && <CollectionsView />}
+              {view === 'tierlists' && <TierListView />}
               {view === 'atlas' && <AtlasView progress={progress} />}
               {view === 'flashcards' && <Flashcards />}
               {view === 'quiz' && <Quiz onAnswer={recordAnswer} progress={progress} />}
@@ -269,7 +272,7 @@ function AppInner() {
 
       {/* Mobile Nav */}
       <nav className="sm:hidden bg-white dark:bg-zinc-900 border-t border-zinc-200 dark:border-zinc-800 pb-safe relative">
-        <div className="flex justify-around items-center p-2 relative z-10 bg-white dark:bg-zinc-900">
+        <div className="flex justify-around items-center p-2 gap-1 overflow-x-auto relative z-10 bg-white dark:bg-zinc-900">
           {navItems.map((item) => (
             <button
               key={item.id}
@@ -277,14 +280,14 @@ function AppInner() {
               onClick={() => {
                 setView(item.id);
               }}
-              className={`flex flex-col items-center gap-1 p-2 rounded-lg min-w-[64px] transition-colors ${
+              className={`flex flex-col items-center gap-1 p-2 rounded-lg min-w-[56px] shrink-0 transition-colors ${
                 view === item.id 
                   ? 'text-indigo-600 dark:text-indigo-400' 
                   : 'text-zinc-500 dark:text-zinc-400 hover:bg-zinc-50 dark:hover:bg-zinc-800'
               }`}
             >
               {item.icon}
-              <span className="text-[10px] font-medium">{item.label}</span>
+              <span className="text-[10px] font-medium whitespace-nowrap">{item.label}</span>
             </button>
           ))}
         </div>

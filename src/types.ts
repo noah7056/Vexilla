@@ -180,7 +180,7 @@ export interface FlagProgress {
   lastAttemptedAt: string | null;
 }
 
-export type ViewMode = 'dictionary' | 'atlas' | 'flashcards' | 'quiz' | 'progress' | 'collections';
+export type ViewMode = 'dictionary' | 'atlas' | 'flashcards' | 'quiz' | 'progress' | 'collections' | 'tierlists';
 
 export type QuizMode =
   | 'flag-to-name'
