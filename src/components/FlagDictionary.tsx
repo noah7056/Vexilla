@@ -707,7 +707,8 @@ export function FlagDictionary({ progress }: FlagDictionaryProps) {
   const displayedSections = useMemo(() => {
     if (!groupedSectionRoots) return null;
     const hasTopLevel = groupedSectionRoots.some((s) => s.depth === 0);
-    let remainingBudget = displayedCount;
+    let remainingBudget = itemsPerPage === 'All' ? Number.POSITIVE_INFINITY : displayedCount;
+    let hasHiddenExpandableFlags = false;
 
     const resolveNode = (
       section: (typeof groupedSectionRoots)[number],
@@ -715,19 +716,32 @@ export function FlagDictionary({ progress }: FlagDictionaryProps) {
       idx: number
     ): DisplayedSection => {
       const hasOverride = section.key in sectionExpandedOverrides;
-      const isExpanded = hasOverride
-        ? sectionExpandedOverrides[section.key]
-        : isRoot
-          ? (hasTopLevel ? section.depth === 0 : idx === 0)
-          : false;
+      const isManuallyCollapsed = hasOverride && sectionExpandedOverrides[section.key] === false;
+      const isManuallyExpanded = hasOverride && sectionExpandedOverrides[section.key] === true;
+      const isDefaultExpanded = isRoot && (hasTopLevel ? section.depth === 0 : idx === 0);
       const isFullyExpanded =
         fullyExpandedSections.has(section.key) ||
         itemsPerPage === 'All' ||
-        (hasOverride && sectionExpandedOverrides[section.key]);
+        isManuallyExpanded;
+
+      // Auto-expand sections in top-down order only while pagination budget remains
+      // (respecting sections the user explicitly collapsed).
+      const shouldAutoExpand =
+        !isManuallyCollapsed &&
+        !isDefaultExpanded &&
+        !isManuallyExpanded &&
+        remainingBudget > 0 &&
+        section.totalSubtreeCount > 0;
+
+      const isExpanded = isManuallyCollapsed
+        ? false
+        : isManuallyExpanded || isDefaultExpanded || shouldAutoExpand;
 
       let visibleInSection: Flag[] = [];
       if (isExpanded && section.flags.length > 0) {
         if (isFullyExpanded) {
+          // Manually expanded / "Show all" sections show all their own flags
+          // without draining the pagination budget from other sections.
           visibleInSection = section.flags;
         } else {
           const take = Math.max(0, Math.min(remainingBudget, section.flags.length));
@@ -736,9 +750,19 @@ export function FlagDictionary({ progress }: FlagDictionaryProps) {
         }
       }
 
+      if (!isManuallyCollapsed && !isFullyExpanded && visibleInSection.length < section.flags.length) {
+        hasHiddenExpandableFlags = true;
+      }
+
+      // Resolve children whenever the parent is expanded, OR even while checking
+      // if a manually collapsed section still hides expandable descendants.
       const resolvedChildren = isExpanded
         ? section.children.map((child, ci) => resolveNode(child, false, ci))
         : [];
+
+      if (!isExpanded && !isManuallyCollapsed && section.totalSubtreeCount > 0) {
+        hasHiddenExpandableFlags = true;
+      }
 
       return {
         key: section.key,
@@ -757,7 +781,8 @@ export function FlagDictionary({ progress }: FlagDictionaryProps) {
       };
     };
 
-    return groupedSectionRoots.map((section, idx) => resolveNode(section, true, idx));
+    const sections = groupedSectionRoots.map((section, idx) => resolveNode(section, true, idx));
+    return { sections, hasHiddenExpandableFlags };
   }, [groupedSectionRoots, sectionExpandedOverrides, fullyExpandedSections, displayedCount, itemsPerPage]);
 
   const flatVisibleSections = useMemo(() => {
@@ -769,7 +794,7 @@ export function FlagDictionary({ progress }: FlagDictionaryProps) {
         if (s.isExpanded && s.children.length > 0) walk(s.children);
       });
     };
-    walk(displayedSections);
+    walk(displayedSections.sections);
     return out;
   }, [displayedSections]);
 
@@ -780,15 +805,7 @@ export function FlagDictionary({ progress }: FlagDictionaryProps) {
     return visibleFlags.length;
   }, [flatVisibleSections, visibleFlags]);
 
-  const hasTruncatedExpandedSection = useMemo(
-    () => Boolean(flatVisibleSections?.some((s) => s.isTruncated)),
-    [flatVisibleSections]
-  );
-
-  const hasCollapsedSection = useMemo(
-    () => Boolean(flatVisibleSections?.some((s) => !s.isExpanded)),
-    [flatVisibleSections]
-  );
+  const hasMoreGroupedFlags = Boolean(displayedSections?.hasHiddenExpandableFlags);
 
   const toggleSectionExpanded = (key: string, currentExpanded: boolean) => {
     setSectionExpandedOverrides((prev) => ({ ...prev, [key]: !currentExpanded }));
@@ -1248,29 +1265,14 @@ export function FlagDictionary({ progress }: FlagDictionaryProps) {
         };
 
         const showLoadMore = displayedSections
-          ? hasTruncatedExpandedSection || hasCollapsedSection
+          ? hasMoreGroupedFlags
           : visibleFlags.length < filteredFlags.length;
 
         const handleLoadMore = () => {
-          if (flatVisibleSections) {
-            if (hasTruncatedExpandedSection) {
-              setDisplayedCount((prev) => prev + (itemsPerPage === 'All' ? filteredFlags.length : itemsPerPage));
-            } else {
-              // All expanded sections are already showing every flag; expand the currently visible collapsed sections.
-              setSectionExpandedOverrides((prev) => {
-                const next = { ...prev };
-                flatVisibleSections.forEach((s) => {
-                  if (!s.isExpanded) next[s.key] = true;
-                });
-                return next;
-              });
-            }
-          } else {
-            setDisplayedCount((prev) => prev + (itemsPerPage === 'All' ? filteredFlags.length : itemsPerPage));
-          }
+          setDisplayedCount((prev) => prev + (itemsPerPage === 'All' ? filteredFlags.length : itemsPerPage));
         };
 
-        const renderSectionNode = (section: typeof displayedSections extends (infer T)[] | null ? T : never, isNested = false): ReactNode => {
+        const renderSectionNode = (section: DisplayedSection, isNested = false): ReactNode => {
           const badgeCount = section.totalCount === 0
             ? `${section.totalSubtreeCount}`
             : section.isTruncated
@@ -1339,7 +1341,7 @@ export function FlagDictionary({ progress }: FlagDictionaryProps) {
           <div className="pb-20">
             {displayedSections ? (
               <div className="space-y-4">
-                {displayedSections.map((section) => renderSectionNode(section, false))}
+                {displayedSections.sections.map((section) => renderSectionNode(section, false))}
               </div>
             ) : (
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3.5 sm:gap-4">
@@ -1355,11 +1357,7 @@ export function FlagDictionary({ progress }: FlagDictionaryProps) {
                   className="px-6 py-2.5 rounded-xl bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 border border-zinc-200 dark:border-zinc-700 font-semibold shadow-sm hover:bg-zinc-50 dark:hover:bg-zinc-700 transition-colors flex items-center gap-2 cursor-pointer active:scale-95"
                 >
                   <Plus className="w-4 h-4" />
-                  <span>
-                    {displayedSections && !hasTruncatedExpandedSection && hasCollapsedSection
-                      ? `Show All Sections (${totalShownCount} of ${filteredFlags.length} shown)`
-                      : `See More (${totalShownCount} of ${filteredFlags.length} shown)`}
-                  </span>
+                  <span>{`See More (${totalShownCount} of ${filteredFlags.length} shown)`}</span>
                 </button>
               </div>
             )}
