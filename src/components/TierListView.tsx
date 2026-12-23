@@ -93,6 +93,21 @@ export function TierListView() {
   // Click-to-move selection fallback (great for touch / mobile)
   const [selectedMoveFlagId, setSelectedMoveFlagId] = useState<string | null>(null);
 
+  // Mobile touch edit mode (long-press activates edit mode & pops out Move/Delete buttons)
+  const [isTouchEditMode, setIsTouchEditMode] = useState(false);
+  const [touchActionFlagId, setTouchActionFlagId] = useState<string | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressStartRef = useRef<{ x: number; y: number } | null>(null);
+  const longPressFiredRef = useRef(false);
+
+  const clearLongPressTimer = () => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    longPressStartRef.current = null;
+  };
+
   const flagById = useMemo(() => {
     const map = new Map<string, Flag>();
     for (const f of FLAGS) map.set(f.id, f);
@@ -124,6 +139,9 @@ export function TierListView() {
   // Clear selection/drag states when switching active list
   useEffect(() => {
     setSelectedMoveFlagId(null);
+    setIsTouchEditMode(false);
+    setTouchActionFlagId(null);
+    clearLongPressTimer();
     setDraggedFlagId(null);
     setDragOverZone(null);
     setDragOverFlagId(null);
@@ -131,6 +149,26 @@ export function TierListView() {
     setColorPickerTierId(null);
     setSearchPool('');
   }, [activeListId]);
+
+  // Deactivate mobile edit mode when tapping anything that isn't a flag or action popover
+  useEffect(() => {
+    if (!isTouchEditMode || selectedMoveFlagId) return;
+    const handleOutsideClick = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      if (target.closest('[data-tier-flag-tile]') || target.closest('[data-tier-flag-actions]')) {
+        return;
+      }
+      setIsTouchEditMode(false);
+      setTouchActionFlagId(null);
+    };
+    document.addEventListener('click', handleOutsideClick);
+    return () => document.removeEventListener('click', handleOutsideClick);
+  }, [isTouchEditMode, selectedMoveFlagId]);
+
+  useEffect(() => {
+    return () => clearLongPressTimer();
+  }, []);
 
   const existingFlagIds = useMemo(() => {
     if (!activeList) return new Set<string>();
@@ -235,6 +273,7 @@ export function TierListView() {
       unrankedFlagIds: list.unrankedFlagIds.filter((id) => id !== flagId),
     }));
     if (selectedMoveFlagId === flagId) setSelectedMoveFlagId(null);
+    if (touchActionFlagId === flagId) setTouchActionFlagId(null);
   };
 
   const handleAddFlags = (flagIds: string[]) => {
@@ -263,6 +302,8 @@ export function TierListView() {
       unrankedFlagIds: [...list.unrankedFlagIds, ...list.tiers.flatMap((t) => t.flagIds)],
     }));
     setSelectedMoveFlagId(null);
+    setIsTouchEditMode(false);
+    setTouchActionFlagId(null);
   };
 
   /* --------------------------- Tier Controls -------------------------- */
@@ -392,6 +433,8 @@ export function TierListView() {
     if (!selectedMoveFlagId) return;
     moveFlag(selectedMoveFlagId, zoneId, null);
     setSelectedMoveFlagId(null);
+    setTouchActionFlagId(null);
+    setIsTouchEditMode(false);
   };
 
   /* --------------------------- Render Tile ---------------------------- */
@@ -400,51 +443,146 @@ export function TierListView() {
     const isDragging = draggedFlagId === flag.id;
     const isDropTarget = dragOverFlagId === flag.id && draggedFlagId !== flag.id;
     const isSelected = selectedMoveFlagId === flag.id;
+    const isTouchPopoverOpen = isTouchEditMode && touchActionFlagId === flag.id && !selectedMoveFlagId;
 
     return (
       <div
         key={flag.id}
+        data-tier-flag-tile="true"
         draggable
         onDragStart={(e) => handleDragStart(e, flag.id)}
         onDragEnd={handleDragEnd}
         onDragOver={(e) => handleFlagDragOver(e, zoneId, flag.id)}
         onDrop={(e) => handleFlagDrop(e, zoneId, flag.id)}
+        onTouchStart={(e) => {
+          const touch = e.touches[0];
+          if (!touch) return;
+          longPressFiredRef.current = false;
+          longPressStartRef.current = { x: touch.clientX, y: touch.clientY };
+          clearLongPressTimer();
+          longPressTimerRef.current = window.setTimeout(() => {
+            longPressFiredRef.current = true;
+            setIsTouchEditMode(true);
+            setSelectedMoveFlagId(null);
+            setTouchActionFlagId(flag.id);
+            if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+              navigator.vibrate(15);
+            }
+          }, 380);
+        }}
+        onTouchMove={(e) => {
+          const start = longPressStartRef.current;
+          const touch = e.touches[0];
+          if (!start || !touch) return;
+          const dx = Math.abs(touch.clientX - start.x);
+          const dy = Math.abs(touch.clientY - start.y);
+          if (dx > 10 || dy > 10) {
+            clearLongPressTimer();
+          }
+        }}
+        onTouchEnd={() => {
+          clearLongPressTimer();
+        }}
+        onTouchCancel={() => {
+          clearLongPressTimer();
+        }}
+        onContextMenu={(e) => {
+          if (isTouchEditMode || longPressFiredRef.current) {
+            e.preventDefault();
+          }
+        }}
         onClick={(e) => {
           e.stopPropagation();
+          if (longPressFiredRef.current) {
+            longPressFiredRef.current = false;
+            return;
+          }
+          if (isTouchEditMode && !selectedMoveFlagId) {
+            setTouchActionFlagId((prev) => (prev === flag.id ? null : flag.id));
+            return;
+          }
           setInspectFlagId(flag.id);
         }}
         title={flag.name}
-        className={`group relative select-none cursor-pointer active:cursor-grabbing rounded-xl bg-white dark:bg-zinc-800 border transition-all flex flex-col overflow-hidden ${
+        className={`group relative select-none cursor-pointer active:cursor-grabbing rounded-xl bg-white dark:bg-zinc-800 border transition-all flex flex-col overflow-visible ${
           showLabels ? 'w-[88px] sm:w-[100px]' : 'w-[80px] sm:w-[92px]'
         } ${
           isDragging
             ? 'opacity-35 scale-95 border-indigo-400'
+            : isTouchPopoverOpen
+            ? 'border-indigo-500 ring-2 ring-indigo-500/60 shadow-lg -translate-y-0.5 z-40'
             : isSelected
-            ? 'border-indigo-500 ring-2 ring-indigo-500/60 shadow-lg -translate-y-0.5 z-10'
+            ? 'border-indigo-500 ring-2 ring-indigo-500/60 shadow-lg -translate-y-0.5 z-30'
             : isDropTarget
             ? 'border-l-4 border-l-indigo-500 border-zinc-200 dark:border-zinc-700 scale-[1.03]'
+            : isTouchEditMode
+            ? 'border-zinc-300 dark:border-zinc-600'
             : 'border-zinc-200 dark:border-zinc-700/70 hover:border-indigo-400/70 hover:shadow-md'
         }`}
       >
-        <div className="aspect-[3/2] bg-zinc-100 dark:bg-zinc-900 flex items-center justify-center p-1">
-          <FlagImage
-            flag={flag}
-            draggable={false}
-            className="w-full h-full object-contain pointer-events-none"
-          />
+        <div className="rounded-xl overflow-hidden flex flex-col w-full">
+          <div className="aspect-[3/2] bg-zinc-100 dark:bg-zinc-900 flex items-center justify-center p-1">
+            <FlagImage
+              flag={flag}
+              draggable={false}
+              className="w-full h-full object-contain pointer-events-none"
+            />
+          </div>
+
+          {showLabels && (
+            <div className="px-1.5 py-1 border-t border-zinc-100 dark:border-zinc-700/60 bg-white dark:bg-zinc-800">
+              <p className="text-[10px] font-semibold text-zinc-800 dark:text-zinc-100 truncate text-center leading-tight">
+                {flag.name}
+              </p>
+            </div>
+          )}
         </div>
 
-        {showLabels && (
-          <div className="px-1.5 py-1 border-t border-zinc-100 dark:border-zinc-700/60 bg-white dark:bg-zinc-800">
-            <p className="text-[10px] font-semibold text-zinc-800 dark:text-zinc-100 truncate text-center leading-tight">
-              {flag.name}
-            </p>
+        {/* Mobile pop-out action buttons (above the flag) */}
+        {isTouchPopoverOpen && (
+          <div
+            data-tier-flag-actions="true"
+            onClick={(e) => e.stopPropagation()}
+            onPointerDown={(e) => e.stopPropagation()}
+            onTouchStart={(e) => e.stopPropagation()}
+            onTouchEnd={(e) => e.stopPropagation()}
+            className="sm:hidden absolute -top-13 left-1/2 -translate-x-1/2 z-50 flex items-center gap-1.5 p-1 rounded-2xl bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 shadow-xl animate-flag-popover pointer-events-auto"
+          >
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setTouchActionFlagId(null);
+                setSelectedMoveFlagId(flag.id);
+              }}
+              onPointerDown={(e) => e.stopPropagation()}
+              onTouchStart={(e) => e.stopPropagation()}
+              onTouchEnd={(e) => e.stopPropagation()}
+              className="w-10 h-10 flex items-center justify-center rounded-xl bg-indigo-600 text-white active:bg-indigo-700 shadow-sm cursor-pointer"
+              aria-label={`Move ${flag.name} to a tier`}
+            >
+              <Move className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                removeFlagFromList(flag.id);
+              }}
+              onPointerDown={(e) => e.stopPropagation()}
+              onTouchStart={(e) => e.stopPropagation()}
+              onTouchEnd={(e) => e.stopPropagation()}
+              className="w-10 h-10 flex items-center justify-center rounded-xl bg-rose-500 text-white active:bg-rose-600 shadow-sm cursor-pointer"
+              aria-label={`Remove ${flag.name}`}
+            >
+              <Trash2 className="w-4 h-4" />
+            </button>
           </div>
         )}
 
-        {/* Quick hover actions */}
+        {/* Quick hover actions (desktop) */}
         <div
-          className={`absolute top-0.5 right-0.5 flex items-center gap-0.5 transition-opacity ${
+          className={`hidden sm:flex absolute top-0.5 right-0.5 items-center gap-0.5 transition-opacity ${
             isSelected
               ? 'opacity-100'
               : 'opacity-0 group-hover:opacity-100 focus-within:opacity-100'
@@ -628,8 +766,25 @@ export function TierListView() {
           </div>
         )}
 
+        {/* Mobile edit mode hint banner */}
+        {isTouchEditMode && !selectedMoveFlagId && (
+          <div className="sm:hidden flex items-center justify-between gap-3 px-4 py-2 rounded-xl bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-xs text-zinc-600 dark:text-zinc-300">
+            <span>Edit mode — tap any flag for move/remove, or tap outside to finish.</span>
+            <button
+              type="button"
+              onClick={() => {
+                setIsTouchEditMode(false);
+                setTouchActionFlagId(null);
+              }}
+              className="font-bold text-indigo-600 dark:text-indigo-400 shrink-0"
+            >
+              Done
+            </button>
+          </div>
+        )}
+
         {/* Tier Board */}
-        <div className="rounded-2xl overflow-hidden border border-zinc-200 dark:border-zinc-700/80 shadow-sm bg-zinc-200/70 dark:bg-zinc-700/60 flex flex-col gap-[1px]">
+        <div className="rounded-2xl overflow-visible border border-zinc-200 dark:border-zinc-700/80 shadow-sm bg-zinc-200/70 dark:bg-zinc-700/60 flex flex-col gap-[1px]">
           {activeList.tiers.map((tier, tierIdx) => {
             const isOver = dragOverZone === tier.id;
             const tierFlags = tier.flagIds
@@ -642,13 +797,17 @@ export function TierListView() {
                 onDragOver={(e) => handleZoneDragOver(e, tier.id)}
                 onDrop={(e) => handleZoneDrop(e, tier.id)}
                 onClick={() => handleZoneClickForSelected(tier.id)}
-                className={`flex flex-col sm:flex-row min-h-[88px] transition-colors ${
+                className={`relative flex flex-col sm:flex-row min-h-[88px] transition-colors ${
                   selectedMoveFlagId ? 'cursor-pointer' : ''
-                }`}
+                } ${colorPickerTierId === tier.id ? 'z-30' : ''}`}
               >
                 {/* Tier Label Column */}
                 <div
-                  className="group/label relative sm:w-32 md:w-36 shrink-0 flex sm:flex-col items-center justify-between sm:justify-center px-3 py-2 sm:py-3 text-white font-extrabold select-none"
+                  className={`group/label relative sm:w-32 md:w-36 shrink-0 flex sm:flex-col items-center justify-between sm:justify-center px-3 py-2 sm:py-3 text-white font-extrabold select-none ${
+                    tierIdx === 0 ? 'rounded-t-[15px] sm:rounded-tr-none' : ''
+                  } ${
+                    tierIdx === activeList.tiers.length - 1 ? 'sm:rounded-bl-[15px]' : ''
+                  } ${colorPickerTierId === tier.id ? 'z-30' : ''}`}
                   style={{ backgroundColor: tier.color }}
                 >
                   {editingTierId === tier.id ? (
@@ -682,7 +841,11 @@ export function TierListView() {
 
                   {/* Tier row controls */}
                   <div
-                    className="flex items-center gap-0.5 sm:mt-1.5 sm:opacity-0 sm:group-hover/label:opacity-100 sm:focus-within:opacity-100 transition-opacity"
+                    className={`flex items-center gap-0.5 sm:mt-1.5 transition-opacity ${
+                      colorPickerTierId === tier.id
+                        ? 'opacity-100'
+                        : 'sm:opacity-0 sm:group-hover/label:opacity-100 sm:focus-within:opacity-100'
+                    }`}
                     onClick={(e) => e.stopPropagation()}
                   >
                     <div className="relative">
@@ -701,7 +864,7 @@ export function TierListView() {
                       {colorPickerTierId === tier.id && (
                         <div
                           ref={colorPickerRef}
-                          className="absolute left-0 sm:left-1/2 sm:-translate-x-1/2 top-full mt-1.5 p-2 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 shadow-xl z-30 grid grid-cols-4 gap-1.5 w-[124px]"
+                          className="absolute right-0 sm:right-auto sm:left-1/2 sm:-translate-x-1/2 top-full mt-1.5 p-2 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 shadow-2xl z-50 grid grid-cols-4 gap-1.5 w-[132px]"
                         >
                           {TIER_COLOR_PRESETS.map((preset) => (
                             <button
@@ -758,6 +921,10 @@ export function TierListView() {
                 {/* Tier Drop Zone */}
                 <div
                   className={`flex-1 p-2.5 flex flex-wrap items-center content-start gap-2 transition-colors ${
+                    tierIdx === 0 ? 'sm:rounded-tr-[15px]' : ''
+                  } ${
+                    tierIdx === activeList.tiers.length - 1 ? 'rounded-b-[15px] sm:rounded-bl-none' : ''
+                  } ${
                     isOver
                       ? 'bg-indigo-50/90 dark:bg-indigo-950/50 ring-2 ring-inset ring-indigo-500/60'
                       : 'bg-white dark:bg-zinc-900/95'

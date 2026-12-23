@@ -69,6 +69,12 @@ function AppInner() {
   const [currentTheme, setCurrentTheme] = useState<ThemeId>(() => getStoredTheme());
   const [isThemeMenuOpen, setIsThemeMenuOpen] = useState(false);
   const [isMoreMenuOpen, setIsMoreMenuOpen] = useState(false);
+  const [isMoreSheetRendered, setIsMoreSheetRendered] = useState(false);
+  const [isMoreSheetVisible, setIsMoreSheetVisible] = useState(false);
+  const [sheetDragY, setSheetDragY] = useState(0);
+  const [isSheetDragging, setIsSheetDragging] = useState(false);
+  const sheetDragStartRef = useRef<{ y: number; time: number; pointerId: number; captured: boolean } | null>(null);
+  const sheetCloseTimerRef = useRef<number | null>(null);
   const [isPasskeyModalOpen, setIsPasskeyModalOpen] = useState(false);
   const [passkeyInput, setPasskeyInput] = useState('');
   const [passkeyError, setPasskeyError] = useState('');
@@ -151,6 +157,39 @@ function AppInner() {
   }, []);
 
   useEffect(() => {
+    if (isMoreMenuOpen) {
+      if (sheetCloseTimerRef.current !== null) {
+        window.clearTimeout(sheetCloseTimerRef.current);
+        sheetCloseTimerRef.current = null;
+      }
+      setSheetDragY(0);
+      setIsSheetDragging(false);
+      setIsMoreSheetRendered(true);
+      // Double rAF guarantees the initial offscreen frame paints before sliding in
+      const raf1 = window.requestAnimationFrame(() => {
+        window.requestAnimationFrame(() => {
+          setIsMoreSheetVisible(true);
+        });
+      });
+      return () => window.cancelAnimationFrame(raf1);
+    } else if (isMoreSheetRendered) {
+      setIsMoreSheetVisible(false);
+      setIsSheetDragging(false);
+      sheetCloseTimerRef.current = window.setTimeout(() => {
+        setIsMoreSheetRendered(false);
+        setSheetDragY(0);
+        sheetCloseTimerRef.current = null;
+      }, 280);
+      return () => {
+        if (sheetCloseTimerRef.current !== null) {
+          window.clearTimeout(sheetCloseTimerRef.current);
+          sheetCloseTimerRef.current = null;
+        }
+      };
+    }
+  }, [isMoreMenuOpen, isMoreSheetRendered]);
+
+  useEffect(() => {
     if (!isMoreMenuOpen) return;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
@@ -160,6 +199,53 @@ function AppInner() {
     document.addEventListener('keydown', handleKeyDown);
     return () => document.removeEventListener('keydown', handleKeyDown);
   }, [isMoreMenuOpen]);
+
+  const handleSheetPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    sheetDragStartRef.current = {
+      y: e.clientY,
+      time: performance.now(),
+      pointerId: e.pointerId,
+      captured: false,
+    };
+  };
+
+  const handleSheetPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const start = sheetDragStartRef.current;
+    if (!start || start.pointerId !== e.pointerId) return;
+    const deltaY = e.clientY - start.y;
+    if (!start.captured) {
+      if (Math.abs(deltaY) < 6) return;
+      start.captured = true;
+      setIsSheetDragging(true);
+      e.currentTarget.setPointerCapture(e.pointerId);
+    }
+    // Slight rubber-band resistance if dragging upward
+    const nextY = deltaY >= 0 ? deltaY : Math.max(-18, deltaY * 0.2);
+    setSheetDragY(nextY);
+  };
+
+  const handleSheetPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const start = sheetDragStartRef.current;
+    if (!start || start.pointerId !== e.pointerId) return;
+    sheetDragStartRef.current = null;
+    if (!start.captured) return;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+
+    const deltaY = e.clientY - start.y;
+    const elapsed = Math.max(1, performance.now() - start.time);
+    const velocity = deltaY / elapsed; // px per ms
+
+    const shouldClose = deltaY > 80 || (velocity > 0.45 && deltaY > 24);
+    setIsSheetDragging(false);
+
+    if (shouldClose) {
+      setIsMoreMenuOpen(false);
+    } else {
+      setSheetDragY(0);
+    }
+  };
 
   const navItems: { id: ViewMode; label: string; icon: ReactNode }[] = [
     { id: 'dictionary', label: 'Dictionary', icon: <Globe2 className="w-5 h-5" /> },
@@ -290,10 +376,16 @@ function AppInner() {
       </main>
 
       {/* Mobile More Sheet */}
-      {isMoreMenuOpen && (
+      {isMoreSheetRendered && (
         <div className="sm:hidden fixed inset-0 z-40 flex flex-col justify-end">
           <div
-            className="absolute inset-0 bg-black/40 backdrop-blur-xs"
+            className="absolute inset-0 bg-black/40 backdrop-blur-xs transition-opacity duration-280 ease-out"
+            style={{
+              opacity: isMoreSheetVisible
+                ? Math.max(0, 1 - Math.max(0, sheetDragY) / 260)
+                : 0,
+              transitionProperty: isSheetDragging ? 'none' : 'opacity',
+            }}
             onClick={() => setIsMoreMenuOpen(false)}
             aria-hidden="true"
           />
@@ -301,20 +393,25 @@ function AppInner() {
             role="dialog"
             aria-modal="true"
             aria-label="More navigation options"
-            className="relative bg-white dark:bg-zinc-900 border-t border-zinc-200 dark:border-zinc-800 rounded-t-3xl shadow-2xl px-4 pt-3 pb-safe"
+            style={{
+              transform: isMoreSheetVisible
+                ? `translate3d(0, ${sheetDragY}px, 0)`
+                : 'translate3d(0, 100%, 0)',
+              transition: isSheetDragging
+                ? 'none'
+                : 'transform 280ms cubic-bezier(0.32, 0.72, 0, 1)',
+            }}
+            onPointerDown={handleSheetPointerDown}
+            onPointerMove={handleSheetPointerMove}
+            onPointerUp={handleSheetPointerUp}
+            onPointerCancel={handleSheetPointerUp}
+            className="relative bg-white dark:bg-zinc-900 border-t border-zinc-200 dark:border-zinc-800 rounded-t-3xl shadow-2xl px-4 pt-2 pb-safe will-change-transform touch-none select-none"
           >
-            <div className="w-10 h-1 rounded-full bg-zinc-300 dark:bg-zinc-700 mx-auto mb-3" />
-            <div className="flex items-center justify-between mb-3 px-1">
-              <span className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">More</span>
-              <button
-                onClick={() => setIsMoreMenuOpen(false)}
-                className="p-1.5 rounded-full text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
-                aria-label="Close more menu"
-              >
-                <X className="w-4 h-4" />
-              </button>
+            {/* Drag handle */}
+            <div className="py-2.5 flex justify-center cursor-grab active:cursor-grabbing">
+              <div className="w-11 h-1.5 rounded-full bg-zinc-300 dark:bg-zinc-700" />
             </div>
-            <div className="flex flex-col gap-1.5 pb-4">
+            <div className="flex flex-col gap-1.5 pt-1 pb-4">
               {mobileMoreItems.map((item) => {
                 const isActive = view === item.id;
                 return (
@@ -325,10 +422,10 @@ function AppInner() {
                       setView(item.id);
                       setIsMoreMenuOpen(false);
                     }}
-                    className={`w-full flex items-center justify-between px-4 py-3 rounded-2xl text-sm font-medium transition-colors ${
+                    className={`w-full flex items-center justify-between px-4 py-3.5 rounded-2xl text-sm font-medium transition-colors ${
                       isActive
                         ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400'
-                        : 'text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800'
+                        : 'text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 active:bg-zinc-100 dark:active:bg-zinc-800'
                     }`}
                   >
                     <span className="flex items-center gap-3">
