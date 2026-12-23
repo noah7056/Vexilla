@@ -17,7 +17,7 @@ const CollectionsView = lazy(() => import('./components/CollectionsView').then((
 const TierListView = lazy(() => import('./components/TierListView').then((m) => ({ default: m.TierListView })));
 import { useProgress } from './hooks/useProgress';
 import { AdminProvider, useAdmin } from './contexts/AdminContext';
-import { Globe2, BookOpen, BrainCircuit, BarChart3, Moon, Sun, Droplets, TreePine, Flame, Sparkles, Palette, FolderHeart, ListOrdered, Lock, Unlock, X, Map as MapIcon } from 'lucide-react';
+import { Globe2, BookOpen, BrainCircuit, BarChart3, Moon, Sun, Droplets, TreePine, Flame, Sparkles, Palette, FolderHeart, ListOrdered, Lock, Unlock, X, Map as MapIcon, MoreHorizontal, Check } from 'lucide-react';
 import { ATLAS_FOCUS_EVENT } from './lib/atlasBus';
 
 type ThemeId = 'daylight' | 'twilight' | 'midnight' | 'ocean' | 'forest' | 'sunset' | 'lavender';
@@ -68,6 +68,7 @@ function AppInner() {
   const [view, setView] = useState<ViewMode>('dictionary');
   const [currentTheme, setCurrentTheme] = useState<ThemeId>(() => getStoredTheme());
   const [isThemeMenuOpen, setIsThemeMenuOpen] = useState(false);
+  const [isMoreMenuOpen, setIsMoreMenuOpen] = useState(false);
   const [isPasskeyModalOpen, setIsPasskeyModalOpen] = useState(false);
   const [passkeyInput, setPasskeyInput] = useState('');
   const [passkeyError, setPasskeyError] = useState('');
@@ -149,6 +150,17 @@ function AppInner() {
     return () => window.removeEventListener(ATLAS_FOCUS_EVENT, handler);
   }, []);
 
+  useEffect(() => {
+    if (!isMoreMenuOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setIsMoreMenuOpen(false);
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [isMoreMenuOpen]);
+
   const navItems: { id: ViewMode; label: string; icon: ReactNode }[] = [
     { id: 'dictionary', label: 'Dictionary', icon: <Globe2 className="w-5 h-5" /> },
     { id: 'atlas', label: 'Atlas', icon: <MapIcon className="w-5 h-5" /> },
@@ -159,8 +171,15 @@ function AppInner() {
     { id: 'progress', label: 'Progress', icon: <BarChart3 className="w-5 h-5" /> },
   ];
 
+  const mobilePrimaryIds: ViewMode[] = ['dictionary', 'atlas', 'flashcards', 'quiz'];
+  const mobilePrimaryItems = mobilePrimaryIds
+    .map((id) => navItems.find((item) => item.id === id)!)
+    .filter(Boolean);
+  const mobileMoreItems = navItems.filter((item) => !mobilePrimaryIds.includes(item.id));
+  const isMoreViewActive = mobileMoreItems.some((item) => item.id === view);
+
   return (
-    <div className={`min-h-screen bg-zinc-50 dark:bg-zinc-900 text-zinc-900 dark:text-zinc-50 font-sans transition-colors duration-200 flex flex-col ${activeThemeObj.isDark ? 'dark' : ''} ${currentTheme !== 'daylight' && currentTheme !== 'twilight' ? `theme-${currentTheme}` : ''}`}>
+    <div className={`h-dvh sm:h-auto sm:min-h-screen bg-zinc-50 dark:bg-zinc-900 text-zinc-900 dark:text-zinc-50 font-sans transition-colors duration-200 flex flex-col ${activeThemeObj.isDark ? 'dark' : ''} ${currentTheme !== 'daylight' && currentTheme !== 'twilight' ? `theme-${currentTheme}` : ''}`}>
       {/* Header */}
       <header className="sticky top-0 z-10 bg-white/80 dark:bg-zinc-900/80 backdrop-blur-md border-b border-zinc-200 dark:border-zinc-800">
         <div className="max-w-6xl mx-auto px-4 h-16 flex items-center justify-between">
@@ -249,7 +268,7 @@ function AppInner() {
 
       {/* Main Content Area */}
       <main className="flex-1 overflow-hidden flex flex-col relative">
-        <div className="absolute inset-0 overflow-y-auto">
+        <div className="absolute inset-0 overflow-y-auto pb-20 sm:pb-0">
           {view === 'dictionary' && <FlagDictionary progress={progress} />}
           {view !== 'dictionary' && (
             <Suspense
@@ -270,26 +289,102 @@ function AppInner() {
         </div>
       </main>
 
+      {/* Mobile More Sheet */}
+      {isMoreMenuOpen && (
+        <div className="sm:hidden fixed inset-0 z-40 flex flex-col justify-end">
+          <div
+            className="absolute inset-0 bg-black/40 backdrop-blur-xs"
+            onClick={() => setIsMoreMenuOpen(false)}
+            aria-hidden="true"
+          />
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="More navigation options"
+            className="relative bg-white dark:bg-zinc-900 border-t border-zinc-200 dark:border-zinc-800 rounded-t-3xl shadow-2xl px-4 pt-3 pb-safe"
+          >
+            <div className="w-10 h-1 rounded-full bg-zinc-300 dark:bg-zinc-700 mx-auto mb-3" />
+            <div className="flex items-center justify-between mb-3 px-1">
+              <span className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">More</span>
+              <button
+                onClick={() => setIsMoreMenuOpen(false)}
+                className="p-1.5 rounded-full text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
+                aria-label="Close more menu"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex flex-col gap-1.5 pb-4">
+              {mobileMoreItems.map((item) => {
+                const isActive = view === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    id={`mobile-nav-${item.id}`}
+                    onClick={() => {
+                      setView(item.id);
+                      setIsMoreMenuOpen(false);
+                    }}
+                    className={`w-full flex items-center justify-between px-4 py-3 rounded-2xl text-sm font-medium transition-colors ${
+                      isActive
+                        ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400'
+                        : 'text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800'
+                    }`}
+                  >
+                    <span className="flex items-center gap-3">
+                      {item.icon}
+                      {item.label}
+                    </span>
+                    {isActive && <Check className="w-4 h-4" />}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Mobile Nav */}
-      <nav className="sm:hidden bg-white dark:bg-zinc-900 border-t border-zinc-200 dark:border-zinc-800 pb-safe relative">
-        <div className="flex justify-around items-center p-2 gap-1 overflow-x-auto relative z-10 bg-white dark:bg-zinc-900">
-          {navItems.map((item) => (
-            <button
-              key={item.id}
-              id={`mobile-nav-${item.id}`}
-              onClick={() => {
-                setView(item.id);
-              }}
-              className={`flex flex-col items-center gap-1 p-2 rounded-lg min-w-[56px] shrink-0 transition-colors ${
-                view === item.id 
-                  ? 'text-indigo-600 dark:text-indigo-400' 
-                  : 'text-zinc-500 dark:text-zinc-400 hover:bg-zinc-50 dark:hover:bg-zinc-800'
-              }`}
-            >
-              {item.icon}
-              <span className="text-[10px] font-medium whitespace-nowrap">{item.label}</span>
-            </button>
-          ))}
+      <nav
+        aria-label="Mobile navigation"
+        className="sm:hidden fixed bottom-0 inset-x-0 z-30 bg-white/90 dark:bg-zinc-900/90 backdrop-blur-md border-t border-zinc-200 dark:border-zinc-800 pb-safe"
+      >
+        <div className="grid grid-cols-5 items-center px-1 py-1.5">
+          {mobilePrimaryItems.map((item) => {
+            const isActive = view === item.id;
+            return (
+              <button
+                key={item.id}
+                id={`mobile-nav-${item.id}`}
+                onClick={() => {
+                  setView(item.id);
+                  setIsMoreMenuOpen(false);
+                }}
+                className={`flex flex-col items-center justify-center gap-1 py-1.5 rounded-xl transition-colors ${
+                  isActive
+                    ? 'text-indigo-600 dark:text-indigo-400'
+                    : 'text-zinc-500 dark:text-zinc-400 active:bg-zinc-100 dark:active:bg-zinc-800'
+                }`}
+              >
+                {item.icon}
+                <span className="text-[11px] font-medium leading-none">{item.label}</span>
+              </button>
+            );
+          })}
+          <button
+            id="mobile-nav-more"
+            onClick={() => setIsMoreMenuOpen((prev) => !prev)}
+            aria-expanded={isMoreMenuOpen}
+            aria-haspopup="dialog"
+            className={`flex flex-col items-center justify-center gap-1 py-1.5 rounded-xl transition-colors ${
+              isMoreViewActive || isMoreMenuOpen
+                ? 'text-indigo-600 dark:text-indigo-400'
+                : 'text-zinc-500 dark:text-zinc-400 active:bg-zinc-100 dark:active:bg-zinc-800'
+            }`}
+          >
+            <MoreHorizontal className="w-5 h-5" />
+            <span className="text-[11px] font-medium leading-none">More</span>
+          </button>
         </div>
       </nav>
 
