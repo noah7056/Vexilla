@@ -93,11 +93,23 @@ export function TierListView() {
   // Click-to-move selection fallback (great for touch / mobile)
   const [selectedMoveFlagId, setSelectedMoveFlagId] = useState<string | null>(null);
 
-  // Mobile touch edit mode (long-press activates edit mode & pops out Move/Delete buttons)
+  // Mobile touch edit mode + hold-to-drag vs hold-to-select
   const [isTouchEditMode, setIsTouchEditMode] = useState(false);
   const [touchActionFlagId, setTouchActionFlagId] = useState<string | null>(null);
+  const [closingPopoverFlagId, setClosingPopoverFlagId] = useState<string | null>(null);
+  const [touchHoldingFlagId, setTouchHoldingFlagId] = useState<string | null>(null);
+  const [touchDragState, setTouchDragState] = useState<{ flagId: string; x: number; y: number } | null>(null);
   const longPressTimerRef = useRef<number | null>(null);
-  const longPressStartRef = useRef<{ x: number; y: number } | null>(null);
+  const popoverCloseTimerRef = useRef<number | null>(null);
+  const touchGestureRef = useRef<{
+    flagId: string;
+    startX: number;
+    startY: number;
+    lastX: number;
+    lastY: number;
+    holdReady: boolean;
+    dragging: boolean;
+  } | null>(null);
   const longPressFiredRef = useRef(false);
 
   const clearLongPressTimer = () => {
@@ -105,7 +117,34 @@ export function TierListView() {
       window.clearTimeout(longPressTimerRef.current);
       longPressTimerRef.current = null;
     }
-    longPressStartRef.current = null;
+  };
+
+  const closeTouchPopover = (immediate = false) => {
+    if (popoverCloseTimerRef.current !== null) {
+      window.clearTimeout(popoverCloseTimerRef.current);
+      popoverCloseTimerRef.current = null;
+    }
+    if (immediate || !touchActionFlagId) {
+      setTouchActionFlagId(null);
+      setClosingPopoverFlagId(null);
+      return;
+    }
+    const closingId = touchActionFlagId;
+    setClosingPopoverFlagId(closingId);
+    popoverCloseTimerRef.current = window.setTimeout(() => {
+      setTouchActionFlagId((prev) => (prev === closingId ? null : prev));
+      setClosingPopoverFlagId((prev) => (prev === closingId ? null : prev));
+      popoverCloseTimerRef.current = null;
+    }, 250);
+  };
+
+  const findDropZoneAt = (clientX: number, clientY: number): string | null => {
+    const els = document.elementsFromPoint(clientX, clientY);
+    for (const el of els) {
+      const zone = (el as HTMLElement).getAttribute?.('data-tier-drop-zone');
+      if (zone) return zone;
+    }
+    return null;
   };
 
   const flagById = useMemo(() => {
@@ -141,6 +180,10 @@ export function TierListView() {
     setSelectedMoveFlagId(null);
     setIsTouchEditMode(false);
     setTouchActionFlagId(null);
+    setClosingPopoverFlagId(null);
+    setTouchHoldingFlagId(null);
+    setTouchDragState(null);
+    touchGestureRef.current = null;
     clearLongPressTimer();
     setDraggedFlagId(null);
     setDragOverZone(null);
@@ -160,14 +203,84 @@ export function TierListView() {
         return;
       }
       setIsTouchEditMode(false);
-      setTouchActionFlagId(null);
+      closeTouchPopover();
     };
     document.addEventListener('click', handleOutsideClick);
     return () => document.removeEventListener('click', handleOutsideClick);
-  }, [isTouchEditMode, selectedMoveFlagId]);
+  }, [isTouchEditMode, selectedMoveFlagId, touchActionFlagId]);
+
+  // Non-passive touchmove/touchend listeners so dragging a flag prevents page scroll smoothly
+  useEffect(() => {
+    if (!touchHoldingFlagId && !touchDragState) return;
+
+    const handleWindowTouchMove = (e: TouchEvent) => {
+      const g = touchGestureRef.current;
+      const touch = e.touches[0];
+      if (!g || !touch) return;
+      if (!g.holdReady) return;
+
+      e.preventDefault();
+      g.lastX = touch.clientX;
+      g.lastY = touch.clientY;
+      const dx = Math.abs(touch.clientX - g.startX);
+      const dy = Math.abs(touch.clientY - g.startY);
+
+      if (!g.dragging && (dx > 10 || dy > 10)) {
+        g.dragging = true;
+        setTouchActionFlagId(null);
+        setClosingPopoverFlagId(null);
+        setSelectedMoveFlagId(null);
+      }
+
+      if (g.dragging) {
+        setTouchDragState({ flagId: g.flagId, x: touch.clientX, y: touch.clientY });
+        setDragOverZone(findDropZoneAt(touch.clientX, touch.clientY));
+      }
+    };
+
+    const handleWindowTouchEnd = () => {
+      const g = touchGestureRef.current;
+      clearLongPressTimer();
+      touchGestureRef.current = null;
+      setTouchHoldingFlagId(null);
+
+      if (!g) return;
+
+      if (g.dragging) {
+        const dropZone = findDropZoneAt(g.lastX, g.lastY);
+        if (dropZone) {
+          moveFlag(g.flagId, dropZone, null);
+        }
+        setTouchDragState(null);
+        setDragOverZone(null);
+        longPressFiredRef.current = true;
+      } else if (g.holdReady) {
+        // Released after holding without dragging -> enter select mode & pop out buttons
+        longPressFiredRef.current = true;
+        setIsTouchEditMode(true);
+        setSelectedMoveFlagId(null);
+        setClosingPopoverFlagId(null);
+        setTouchActionFlagId(g.flagId);
+      }
+    };
+
+    window.addEventListener('touchmove', handleWindowTouchMove, { passive: false });
+    window.addEventListener('touchend', handleWindowTouchEnd);
+    window.addEventListener('touchcancel', handleWindowTouchEnd);
+    return () => {
+      window.removeEventListener('touchmove', handleWindowTouchMove);
+      window.removeEventListener('touchend', handleWindowTouchEnd);
+      window.removeEventListener('touchcancel', handleWindowTouchEnd);
+    };
+  }, [touchHoldingFlagId, touchDragState]);
 
   useEffect(() => {
-    return () => clearLongPressTimer();
+    return () => {
+      clearLongPressTimer();
+      if (popoverCloseTimerRef.current !== null) {
+        window.clearTimeout(popoverCloseTimerRef.current);
+      }
+    };
   }, []);
 
   const existingFlagIds = useMemo(() => {
@@ -440,10 +553,18 @@ export function TierListView() {
   /* --------------------------- Render Tile ---------------------------- */
 
   const renderFlagTile = (flag: Flag, zoneId: string) => {
-    const isDragging = draggedFlagId === flag.id;
+    const isDragging = draggedFlagId === flag.id || touchDragState?.flagId === flag.id;
+    const isHolding = touchHoldingFlagId === flag.id && !touchDragState;
     const isDropTarget = dragOverFlagId === flag.id && draggedFlagId !== flag.id;
     const isSelected = selectedMoveFlagId === flag.id;
-    const isTouchPopoverOpen = isTouchEditMode && touchActionFlagId === flag.id && !selectedMoveFlagId;
+    const isTouchPopoverOpen =
+      (touchActionFlagId === flag.id || closingPopoverFlagId === flag.id) &&
+      !selectedMoveFlagId &&
+      !touchDragState;
+    const isPopoverClosing = closingPopoverFlagId === flag.id;
+    const shouldWiggle =
+      isTouchEditMode && !selectedMoveFlagId && !isTouchPopoverOpen && !isHolding && !isDragging;
+    const wiggleDelayMs = (flag.id.charCodeAt(0) % 5) * 45;
 
     return (
       <div
@@ -458,36 +579,53 @@ export function TierListView() {
           const touch = e.touches[0];
           if (!touch) return;
           longPressFiredRef.current = false;
-          longPressStartRef.current = { x: touch.clientX, y: touch.clientY };
+          touchGestureRef.current = {
+            flagId: flag.id,
+            startX: touch.clientX,
+            startY: touch.clientY,
+            lastX: touch.clientX,
+            lastY: touch.clientY,
+            holdReady: false,
+            dragging: false,
+          };
           clearLongPressTimer();
           longPressTimerRef.current = window.setTimeout(() => {
-            longPressFiredRef.current = true;
-            setIsTouchEditMode(true);
-            setSelectedMoveFlagId(null);
-            setTouchActionFlagId(flag.id);
+            if (!touchGestureRef.current || touchGestureRef.current.flagId !== flag.id) return;
+            touchGestureRef.current.holdReady = true;
+            setTouchHoldingFlagId(flag.id);
             if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
               navigator.vibrate(15);
             }
-          }, 380);
+          }, 320);
         }}
         onTouchMove={(e) => {
-          const start = longPressStartRef.current;
+          const g = touchGestureRef.current;
           const touch = e.touches[0];
-          if (!start || !touch) return;
-          const dx = Math.abs(touch.clientX - start.x);
-          const dy = Math.abs(touch.clientY - start.y);
+          if (!g || !touch || g.holdReady) return;
+          // Moved before hold threshold -> user is scrolling, cancel hold
+          const dx = Math.abs(touch.clientX - g.startX);
+          const dy = Math.abs(touch.clientY - g.startY);
           if (dx > 10 || dy > 10) {
             clearLongPressTimer();
+            touchGestureRef.current = null;
           }
         }}
         onTouchEnd={() => {
-          clearLongPressTimer();
+          const g = touchGestureRef.current;
+          if (!g || (!g.holdReady && !g.dragging)) {
+            clearLongPressTimer();
+            touchGestureRef.current = null;
+          }
         }}
         onTouchCancel={() => {
-          clearLongPressTimer();
+          const g = touchGestureRef.current;
+          if (!g || (!g.holdReady && !g.dragging)) {
+            clearLongPressTimer();
+            touchGestureRef.current = null;
+          }
         }}
         onContextMenu={(e) => {
-          if (isTouchEditMode || longPressFiredRef.current) {
+          if (isTouchEditMode || touchHoldingFlagId || touchDragState || longPressFiredRef.current) {
             e.preventDefault();
           }
         }}
@@ -498,18 +636,32 @@ export function TierListView() {
             return;
           }
           if (isTouchEditMode && !selectedMoveFlagId) {
-            setTouchActionFlagId((prev) => (prev === flag.id ? null : flag.id));
+            if (touchActionFlagId === flag.id && !closingPopoverFlagId) {
+              closeTouchPopover();
+            } else {
+              if (popoverCloseTimerRef.current !== null) {
+                window.clearTimeout(popoverCloseTimerRef.current);
+                popoverCloseTimerRef.current = null;
+              }
+              setClosingPopoverFlagId(null);
+              setTouchActionFlagId(flag.id);
+            }
             return;
           }
           setInspectFlagId(flag.id);
         }}
         title={flag.name}
+        style={shouldWiggle ? { animationDelay: `-${wiggleDelayMs}ms` } : undefined}
         className={`group relative select-none cursor-pointer active:cursor-grabbing rounded-xl bg-white dark:bg-zinc-800 border transition-all flex flex-col overflow-visible ${
+          shouldWiggle ? 'animate-flag-wiggle' : ''
+        } ${
           showLabels ? 'w-[88px] sm:w-[100px]' : 'w-[80px] sm:w-[92px]'
         } ${
           isDragging
-            ? 'opacity-35 scale-95 border-indigo-400'
-            : isTouchPopoverOpen
+            ? 'opacity-30 scale-95 border-indigo-400'
+            : isHolding
+            ? 'scale-105 shadow-xl border-indigo-500 ring-2 ring-indigo-500/70 z-40'
+            : isTouchPopoverOpen && !isPopoverClosing
             ? 'border-indigo-500 ring-2 ring-indigo-500/60 shadow-lg -translate-y-0.5 z-40'
             : isSelected
             ? 'border-indigo-500 ring-2 ring-indigo-500/60 shadow-lg -translate-y-0.5 z-30'
@@ -520,7 +672,7 @@ export function TierListView() {
             : 'border-zinc-200 dark:border-zinc-700/70 hover:border-indigo-400/70 hover:shadow-md'
         }`}
       >
-        <div className="rounded-xl overflow-hidden flex flex-col w-full">
+        <div className="relative z-10 rounded-xl overflow-hidden flex flex-col w-full bg-white dark:bg-zinc-800">
           <div className="aspect-[3/2] bg-zinc-100 dark:bg-zinc-900 flex items-center justify-center p-1">
             <FlagImage
               flag={flag}
@@ -538,27 +690,25 @@ export function TierListView() {
           )}
         </div>
 
-        {/* Mobile pop-out action buttons (above the flag) */}
+        {/* Mobile pop-out floating action buttons (invisible container, dead-center above flag) */}
         {isTouchPopoverOpen && (
           <div
             data-tier-flag-actions="true"
-            onClick={(e) => e.stopPropagation()}
-            onPointerDown={(e) => e.stopPropagation()}
-            onTouchStart={(e) => e.stopPropagation()}
-            onTouchEnd={(e) => e.stopPropagation()}
-            className="sm:hidden absolute -top-13 left-1/2 -translate-x-1/2 z-50 flex items-center gap-1.5 p-1 rounded-2xl bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 shadow-xl animate-flag-popover pointer-events-auto"
+            className="sm:hidden absolute left-0 right-0 -top-12 z-50 flex items-center justify-center gap-2 pointer-events-none"
           >
             <button
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                setTouchActionFlagId(null);
+                closeTouchPopover(true);
                 setSelectedMoveFlagId(flag.id);
               }}
               onPointerDown={(e) => e.stopPropagation()}
               onTouchStart={(e) => e.stopPropagation()}
               onTouchEnd={(e) => e.stopPropagation()}
-              className="w-10 h-10 flex items-center justify-center rounded-xl bg-indigo-600 text-white active:bg-indigo-700 shadow-sm cursor-pointer"
+              className={`pointer-events-auto w-10 h-10 flex items-center justify-center rounded-full bg-indigo-600 text-white active:bg-indigo-700 shadow-lg border border-indigo-400/40 cursor-pointer ${
+                isPopoverClosing ? 'animate-flag-btn-move-out' : 'animate-flag-btn-move'
+              }`}
               aria-label={`Move ${flag.name} to a tier`}
             >
               <Move className="w-4 h-4" />
@@ -567,12 +717,15 @@ export function TierListView() {
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
+                closeTouchPopover(true);
                 removeFlagFromList(flag.id);
               }}
               onPointerDown={(e) => e.stopPropagation()}
               onTouchStart={(e) => e.stopPropagation()}
               onTouchEnd={(e) => e.stopPropagation()}
-              className="w-10 h-10 flex items-center justify-center rounded-xl bg-rose-500 text-white active:bg-rose-600 shadow-sm cursor-pointer"
+              className={`pointer-events-auto w-10 h-10 flex items-center justify-center rounded-full bg-rose-500 text-white active:bg-rose-600 shadow-lg border border-rose-300/40 cursor-pointer ${
+                isPopoverClosing ? 'animate-flag-btn-delete-out' : 'animate-flag-btn-delete'
+              }`}
               aria-label={`Remove ${flag.name}`}
             >
               <Trash2 className="w-4 h-4" />
@@ -794,6 +947,7 @@ export function TierListView() {
             return (
               <div
                 key={tier.id}
+                data-tier-drop-zone={tier.id}
                 onDragOver={(e) => handleZoneDragOver(e, tier.id)}
                 onDrop={(e) => handleZoneDrop(e, tier.id)}
                 onClick={() => handleZoneClickForSelected(tier.id)}
@@ -945,6 +1099,7 @@ export function TierListView() {
 
         {/* Unranked Pool */}
         <section
+          data-tier-drop-zone={UNRANKED_ZONE}
           onDragOver={(e) => handleZoneDragOver(e, UNRANKED_ZONE)}
           onDrop={(e) => handleZoneDrop(e, UNRANKED_ZONE)}
           onClick={() => handleZoneClickForSelected(UNRANKED_ZONE)}
@@ -1028,6 +1183,37 @@ export function TierListView() {
             </div>
           )}
         </section>
+
+        {/* Mobile touch drag ghost following finger */}
+        {touchDragState && (() => {
+          const ghostFlag = flagById.get(touchDragState.flagId);
+          if (!ghostFlag) return null;
+          return (
+            <div
+              className="fixed z-[100] pointer-events-none select-none rounded-xl bg-white dark:bg-zinc-800 border-2 border-indigo-500 shadow-2xl overflow-hidden flex flex-col w-[92px] opacity-95"
+              style={{
+                left: touchDragState.x,
+                top: touchDragState.y,
+                transform: 'translate(-50%, -65%) scale(1.06)',
+              }}
+            >
+              <div className="aspect-[3/2] bg-zinc-100 dark:bg-zinc-900 flex items-center justify-center p-1">
+                <FlagImage
+                  flag={ghostFlag}
+                  draggable={false}
+                  className="w-full h-full object-contain pointer-events-none"
+                />
+              </div>
+              {showLabels && (
+                <div className="px-1.5 py-1 border-t border-zinc-100 dark:border-zinc-700/60 bg-white dark:bg-zinc-800">
+                  <p className="text-[10px] font-semibold text-zinc-800 dark:text-zinc-100 truncate text-center leading-tight">
+                    {ghostFlag.name}
+                  </p>
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {/* Modals */}
         {isAddingFlags && (
