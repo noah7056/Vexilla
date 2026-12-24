@@ -539,6 +539,7 @@ export interface ParentOption {
   parent: string; // NO_PARENT_VALUE for the empty bucket
   label: string;
   count: number;
+  phantom: boolean;
 }
 
 export interface ParentOptionsResult {
@@ -587,7 +588,7 @@ export function getParentOptionsDetailed(
     const sep = k.indexOf('|||');
     const country = k.slice(0, sep);
     const parent = k.slice(sep + 3);
-    return { country, parent, label: parent, count: refCount.get(k) || 0 };
+    return { country, parent, label: parent, count: refCount.get(k) || 0, phantom: !names.has(k) };
   });
   return { opts, noneCount, noneByCountry };
 }

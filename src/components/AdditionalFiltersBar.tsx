@@ -1,5 +1,5 @@
 import { useState, useMemo } from 'react';
-import { Filter, Settings, Search, X, XCircle, Check, CheckCircle2, Sparkles, AlertCircle, HelpCircle, Trophy, ChevronDown, ChevronRight, Move } from 'lucide-react';
+import { Filter, Settings, Search, X, XCircle, Check, CheckCircle2, Sparkles, AlertCircle, HelpCircle, Trophy, ChevronDown, ChevronRight, Pencil } from 'lucide-react';
 import { useFlags } from '../contexts/FlagsContext';
 import { useAdmin } from '../contexts/AdminContext';
 import {
@@ -105,7 +105,7 @@ export function AdditionalFiltersBar({
   onClearAllSubmenuFilters,
   title = 'Additional Filters',
 }: AdditionalFiltersBarProps) {
-  const { flags: FLAGS, parentLinks, setParentLink, editCustomFlag } = useFlags();
+  const { flags: FLAGS, parentLinks, renameSubdivision } = useFlags();
   const { isAdmin } = useAdmin();
   const flagsPool = initialFlagsPool || FLAGS;
   const [openSubmenu, setOpenSubmenu] = useState<string | null>(null);
@@ -113,8 +113,11 @@ export function AdditionalFiltersBar({
   const [parentSearch, setParentSearch] = useState('');
   // Expanded root nodes in the nested parent tree, keyed `country|||name`.
   const [expandedParents, setExpandedParents] = useState<Set<string>>(new Set());
-  // Node (`country|||name`) whose move picker is currently open.
-  const [movePickerFor, setMovePickerFor] = useState<string | null>(null);
+  // Node (`country|||name`) whose inline edit panel is currently open.
+  const [editFor, setEditFor] = useState<string | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editParent, setEditParent] = useState('');
+  const [editError, setEditError] = useState<string | null>(null);
 
   // Collect all unique tags from FLAGS
   const allAvailableTags = useMemo(() => {
@@ -660,8 +663,8 @@ export function AdditionalFiltersBar({
                 key={`${country}|||${name}`}
                 type="button"
                 onClick={() => (onToggleParent as (p: string) => void)(name)}
-                title={phantom ? `${name} — no flag for this region yet; its children are grouped here` : name}
-                className={`px-2.5 py-1 rounded-xl text-xs font-medium border transition-all flex items-center gap-1.5 cursor-pointer ${
+                title={phantom ? `${name} — ghost subdivision (no flag yet); its children are grouped here` : name}
+                className={`px-2.5 py-1 rounded-xl text-xs font-medium border transition-all flex items-center gap-1.5 cursor-pointer max-w-full ${
                   isSelected
                     ? 'border-indigo-500 bg-indigo-600 text-white font-semibold shadow-xs'
                     : phantom
@@ -669,42 +672,229 @@ export function AdditionalFiltersBar({
                       : 'border-zinc-200 dark:border-zinc-700 bg-zinc-50/60 dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 hover:border-zinc-300 dark:hover:border-zinc-600'
                 }`}
               >
-                {isSelected && <Check className="w-3 h-3" />}
-                <span>{name}</span>
-                <span className={`text-[10px] px-1 py-0.2 rounded-full font-bold ${isSelected ? 'bg-indigo-700 text-white' : 'bg-zinc-200 dark:bg-zinc-700 text-zinc-600 dark:text-zinc-300'}`}>
+                {isSelected && <Check className="w-3 h-3 flex-shrink-0" />}
+                <span className="truncate">{name}</span>
+                {phantom && (
+                  <span
+                    className={`text-[9px] px-1.5 py-0.2 rounded-full font-semibold uppercase tracking-wide flex-shrink-0 ${
+                      isSelected
+                        ? 'bg-indigo-500/70 text-indigo-50'
+                        : 'bg-zinc-200/80 dark:bg-zinc-700/80 text-zinc-500 dark:text-zinc-400'
+                    }`}
+                  >
+                    ghost
+                  </span>
+                )}
+                <span className={`text-[10px] px-1 py-0.2 rounded-full font-bold flex-shrink-0 ${isSelected ? 'bg-indigo-700 text-white' : 'bg-zinc-200 dark:bg-zinc-700 text-zinc-600 dark:text-zinc-300'}`}>
                   {count}
                 </span>
               </button>
             );
           };
 
-          // Applies a move: phantoms get a manual placement, real regions get
-          // their flag's parentRegion rewritten (via the standard edit path,
-          // so it syncs like any flag edit). '' = top level.
-          const applyMove = (node: ParentTreeNode, dest: string) => {
-            if (node.phantom) {
-              setParentLink(node.country, node.name, dest || null);
-            } else {
-              FLAGS.filter(
-                (f) =>
-                  isSubnationalFlag(f) &&
-                  getSubnationalCountry(f) === node.country &&
-                  (f.name || '').trim() === node.name
-              ).forEach((f) => {
-                editCustomFlag({ ...f, parentRegion: dest ? dest : undefined });
-              });
+          const closeEditor = () => {
+            setEditFor(null);
+            setEditError(null);
+          };
+
+          const openEditor = (country: string, name: string, currentParent: string) => {
+            const key = `${country}|||${name}`;
+            if (editFor === key) {
+              closeEditor();
+              return;
             }
-            setMovePickerFor(null);
-            if (dest) {
-              setExpandedParents((prev) => new Set(prev).add(`${node.country}|||${dest}`));
+            setEditFor(key);
+            setEditName(name);
+            setEditParent(currentParent || '');
+            setEditError(null);
+          };
+
+          const saveEdit = (
+            country: string,
+            oldName: string,
+            phantom: boolean,
+            currentParent: string,
+            nameDup: boolean
+          ) => {
+            const trimmed = editName.trim();
+            if (!trimmed) {
+              setEditError('Name cannot be empty.');
+              return;
             }
+            const nameChanged = !nameDup && trimmed !== oldName;
+            const parentChanged = editParent !== (currentParent || '');
+            if (!nameChanged && !parentChanged) {
+              closeEditor();
+              return;
+            }
+            const res = renameSubdivision(country, oldName, nameChanged ? trimmed : oldName, {
+              renameFlag: !phantom,
+              newParent: parentChanged ? (editParent || null) : undefined,
+            });
+            if (!res.success) {
+              setEditError(res.error || 'Could not save changes.');
+              return;
+            }
+            if (nameChanged && selectedParents.includes(oldName)) {
+              onToggleParent(oldName);
+              if (!selectedParents.includes(trimmed)) {
+                onToggleParent(trimmed);
+              }
+            }
+            setExpandedParents((prev) => {
+              const next = new Set(prev);
+              const oldKey = `${country}|||${oldName}`;
+              const newKey = `${country}|||${nameChanged ? trimmed : oldName}`;
+              if (nameChanged && next.has(oldKey)) {
+                next.delete(oldKey);
+                next.add(newKey);
+              }
+              if (parentChanged && editParent) {
+                next.add(`${country}|||${editParent}`);
+              }
+              return next;
+            });
+            closeEditor();
+          };
+
+          const renderEditPanel = (
+            country: string,
+            name: string,
+            phantom: boolean,
+            directCount: number,
+            currentParent: string,
+            targets: string[],
+            nameDup: boolean
+          ) => {
+            const trimmed = editName.trim();
+            const isRenaming = !nameDup && trimmed.length > 0 && trimmed !== name;
+            const isMoving = editParent !== (currentParent || '');
+            const canSave = !nameDup ? (trimmed.length > 0 && (isRenaming || isMoving)) : false;
+            const matchesExisting =
+              isRenaming &&
+              parentData.opts.some(
+                (o) =>
+                  o.country === country &&
+                  o.parent.toLowerCase() === trimmed.toLowerCase() &&
+                  o.parent !== name
+              );
+            return (
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="ml-1 flex flex-col gap-2 rounded-xl border border-indigo-200 dark:border-indigo-500/40 bg-indigo-50/40 dark:bg-zinc-900 p-2.5"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-bold text-zinc-800 dark:text-zinc-100">
+                      {phantom ? 'Edit ghost subdivision' : 'Edit subdivision'}
+                    </div>
+                    <div className="text-[10px] text-zinc-500 dark:text-zinc-400 leading-snug mt-0.5">
+                      {nameDup
+                        ? `Multiple flags share "${name}" in ${country}. Edit them individually in the flag editor.`
+                        : phantom
+                          ? `No flag has this name yet. Renaming updates ${directCount} child ${directCount === 1 ? 'flag' : 'flags'} pointing to it.`
+                          : `Updates this flag${directCount > 0 ? ` and ${directCount} child ${directCount === 1 ? 'flag' : 'flags'}` : ''}.`}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={closeEditor}
+                    title="Cancel"
+                    className="p-0.5 rounded-md text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 cursor-pointer flex-shrink-0"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                {!nameDup && (
+                  <>
+                    <label className="flex flex-col gap-1">
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+                        Name
+                      </span>
+                      <input
+                        type="text"
+                        autoFocus
+                        value={editName}
+                        onChange={(e) => {
+                          setEditName(e.target.value);
+                          if (editError) setEditError(null);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            if (canSave) saveEdit(country, name, phantom, currentParent, nameDup);
+                          } else if (e.key === 'Escape') {
+                            e.preventDefault();
+                            closeEditor();
+                          }
+                        }}
+                        className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-lg outline-none focus:ring-2 focus:ring-indigo-500/40 text-zinc-900 dark:text-zinc-100"
+                      />
+                    </label>
+
+                    {matchesExisting && (
+                      <div className="text-[10px] text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 rounded-lg px-2 py-1">
+                        Matches an existing subdivision — child flags will be merged under &ldquo;{trimmed}&rdquo;.
+                      </div>
+                    )}
+
+                    <label className="flex flex-col gap-1">
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+                        {phantom ? 'Placed under' : 'Parent region'}
+                      </span>
+                      <select
+                        value={editParent}
+                        onChange={(e) => setEditParent(e.target.value)}
+                        className="w-full px-2 py-1.5 text-xs bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-lg outline-none focus:ring-2 focus:ring-indigo-500/40 text-zinc-900 dark:text-zinc-100 cursor-pointer"
+                      >
+                        <option value="">Top level</option>
+                        {targets.map((t) => (
+                          <option key={t} value={t}>
+                            {t}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    {editError && (
+                      <div className="text-[10px] text-red-600 dark:text-red-400 font-medium">
+                        {editError}
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-end gap-1.5 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={closeEditor}
+                        className="px-2.5 py-1 rounded-lg text-[11px] font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200/70 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!canSave}
+                        onClick={() => saveEdit(country, name, phantom, currentParent, nameDup)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors ${
+                          canSave
+                            ? 'bg-indigo-600 text-white hover:bg-indigo-700 cursor-pointer shadow-xs'
+                            : 'bg-zinc-200 dark:bg-zinc-700 text-zinc-400 cursor-not-allowed'
+                        }`}
+                      >
+                        Save
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            );
           };
 
           const renderTreeNode = (
             node: ParentTreeNode,
             placeTargets: string[],
             treeParent: string,
-            isRoot: boolean
+            _isRoot: boolean
           ) => {
             const key = `${node.country}|||${node.name}`;
             const isExpanded = expandedParents.has(key);
@@ -712,14 +902,9 @@ export function AdditionalFiltersBar({
             const placement = node.phantom
               ? getPhantomPlacement(node.country, node.name, parentLinks)
               : '';
-            // Move affordance: admin-only. Every phantom (place it) + every nested region
-            // (re-parent it). Real top-level regions are already at the top.
-            const showMove = isAdmin && (node.phantom || !isRoot);
-            // Same-named real flags in one country move as a unit, which is
-            // surprising — those go through the flag editor instead.
             const nameDup = !node.phantom && (realNameCounts.get(key) || 0) > 1;
-            const pickerOpen = movePickerFor === key;
-            // Picker targets: real regions, minus self and own subtree.
+            const isEditing = editFor === key;
+            // Targets: real regions, minus self and own subtree (cycle guard).
             const descNames = new Set<string>();
             const collectDesc = (n: ParentTreeNode): void => {
               n.children.forEach((c) => {
@@ -738,29 +923,26 @@ export function AdditionalFiltersBar({
                   <div className="flex-1 min-w-0">
                     {renderParentChip(node.country, node.name, node.totalCount, node.phantom)}
                   </div>
-                  {showMove && (
+                  {isAdmin && (
                     <button
                       type="button"
-                      disabled={nameDup}
-                      onClick={() => setMovePickerFor(pickerOpen ? null : key)}
+                      onClick={() => openEditor(node.country, node.name, current)}
                       title={
                         nameDup
-                          ? `"${node.name}" exists more than once in ${node.country} — move it via the flag editor`
+                          ? `"${node.name}" exists more than once in ${node.country} — edit via the flag editor`
                           : node.phantom
-                            ? placement
-                              ? `${node.name} lives under ${placement} — change placement`
-                              : `Place ${node.name} under a state/region`
-                            : `Move ${node.name} under another state/region (edits its flag)`
+                            ? `Edit ghost subdivision "${node.name}" (rename or place under a parent)`
+                            : `Edit "${node.name}" (rename or move)`
                       }
-                      className={`p-1.5 rounded-lg border transition-colors flex-shrink-0 ${
-                        pickerOpen
-                          ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-500/20 text-indigo-600 dark:text-indigo-400 cursor-pointer'
+                      className={`p-1.5 rounded-lg border transition-colors flex-shrink-0 cursor-pointer ${
+                        isEditing
+                          ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-500/20 text-indigo-600 dark:text-indigo-400'
                           : nameDup
-                            ? 'border-zinc-200 dark:border-zinc-700 text-zinc-300 dark:text-zinc-600 cursor-not-allowed'
-                            : 'border-transparent text-zinc-300 dark:text-zinc-600 hover:text-zinc-500 dark:hover:text-zinc-300 hover:border-zinc-200 dark:hover:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer'
+                            ? 'border-transparent text-zinc-300 dark:text-zinc-600 hover:bg-zinc-100 dark:hover:bg-zinc-800'
+                            : 'border-transparent text-zinc-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:border-zinc-200 dark:hover:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800'
                       }`}
                     >
-                      <Move className="w-3 h-3" />
+                      <Pencil className="w-3 h-3" />
                     </button>
                   )}
                   {hasKids && (
@@ -774,31 +956,17 @@ export function AdditionalFiltersBar({
                     </button>
                   )}
                 </div>
-                {showMove && pickerOpen && !nameDup && (
-                  <div className="ml-1 flex flex-col gap-0.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-900 p-1">
-                    <div className="px-1.5 pt-0.5 text-[10px] font-bold uppercase tracking-wider text-zinc-400">
-                      {node.phantom ? `Place under…` : `Move under…`}
-                    </div>
-                    {[{ value: '', label: 'Top level' }, ...targets.map((t) => ({ value: t, label: t }))].map((opt) => (
-                      <button
-                        key={opt.value || '__top__'}
-                        type="button"
-                        onClick={() => {
-                          if ((opt.value || '') !== (current || '')) applyMove(node, opt.value);
-                          else setMovePickerFor(null);
-                        }}
-                        className={`px-1.5 py-1 rounded-md text-xs text-left flex items-center justify-between gap-2 cursor-pointer transition-colors ${
-                          (opt.value || '') === (current || '')
-                            ? 'bg-indigo-50 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 font-semibold'
-                            : 'text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800'
-                        }`}
-                      >
-                        <span className="truncate">{opt.label}</span>
-                        {(opt.value || '') === (current || '') && <Check className="w-3 h-3 flex-shrink-0" />}
-                      </button>
-                    ))}
-                  </div>
-                )}
+                {isAdmin &&
+                  isEditing &&
+                  renderEditPanel(
+                    node.country,
+                    node.name,
+                    node.phantom,
+                    node.directCount,
+                    current,
+                    targets,
+                    nameDup
+                  )}
                 {hasKids && isExpanded && (
                   <div className="ml-3 pl-2.5 border-l-2 border-zinc-100 dark:border-zinc-700/60 flex flex-col gap-1.5">
                     {node.children.map((child) => renderTreeNode(child, placeTargets, node.name, false))}
@@ -879,11 +1047,16 @@ export function AdditionalFiltersBar({
               {isDropdownOpen && parentEnabled && (
                 <>
                   <div className="fixed inset-0 z-[40]" onClick={() => setOpenSubmenu(null)} />
-                  <div className="absolute top-[calc(100%+4px)] left-0 min-w-[300px] max-w-[400px] bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl shadow-xl z-[50] flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-100">
+                  <div className="absolute top-[calc(100%+4px)] left-0 min-w-[320px] max-w-[420px] bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl shadow-xl z-[50] flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-100">
                     <div className="p-2.5 border-b border-zinc-100 dark:border-zinc-700/60">
                       <span className="text-[11px] font-bold uppercase tracking-wider text-zinc-400">
                         Filter by parent region
                       </span>
+                      {isAdmin && (
+                        <p className="text-[10px] text-zinc-500 dark:text-zinc-400 mt-0.5 leading-snug">
+                          Click the pencil icon to rename or move a subdivision. Dashed items are <span className="font-semibold">ghost</span> subdivisions (no flag yet).
+                        </p>
+                      )}
                       <div className="relative mt-1.5">
                         <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
                         <input
@@ -917,16 +1090,78 @@ export function AdditionalFiltersBar({
                         </div>
                       )}
                       {parentSearching ? (
-                        parentGroups.map(([country, opts]) => (
-                          <div key={country} className="flex flex-col gap-1.5">
-                            <div className="text-[11px] font-bold uppercase tracking-wider text-zinc-400 border-b border-zinc-100 dark:border-zinc-700/60 pb-1">
-                              {country}
+                        parentGroups.map(([country, opts]) => {
+                          const countryGroup = parentTree.find((g) => g.country === country);
+                          const placeTargets = countryGroup ? collectPlaceTargets(countryGroup.roots) : [];
+                          return (
+                            <div key={country} className="flex flex-col gap-1.5">
+                              <div className="text-[11px] font-bold uppercase tracking-wider text-zinc-400 border-b border-zinc-100 dark:border-zinc-700/60 pb-1">
+                                {country}
+                              </div>
+                              <div className="flex flex-col gap-1.5">
+                                {opts.map((o) => {
+                                  const key = `${o.country}|||${o.parent}`;
+                                  const isEditing = editFor === key;
+                                  const nameDup = !o.phantom && (realNameCounts.get(key) || 0) > 1;
+                                  const current = o.phantom
+                                    ? getPhantomPlacement(o.country, o.parent, parentLinks)
+                                    : (() => {
+                                        const real = FLAGS.find(
+                                          (f) =>
+                                            isSubnationalFlag(f) &&
+                                            getSubnationalCountry(f) === o.country &&
+                                            (f.name || '').trim() === o.parent
+                                        );
+                                        return real ? getParentKey(real) : '';
+                                      })();
+                                  const targets = placeTargets.filter((t) => t !== o.parent);
+                                  return (
+                                    <div key={key} className="flex flex-col gap-1.5">
+                                      <div className="flex items-center gap-1">
+                                        <div className="flex-1 min-w-0">
+                                          {renderParentChip(o.country, o.parent, o.count, o.phantom)}
+                                        </div>
+                                        {isAdmin && (
+                                          <button
+                                            type="button"
+                                            onClick={() => openEditor(o.country, o.parent, current)}
+                                            title={
+                                              nameDup
+                                                ? `"${o.parent}" exists more than once in ${o.country} — edit via the flag editor`
+                                                : o.phantom
+                                                  ? `Edit ghost subdivision "${o.parent}" (rename or place under a parent)`
+                                                  : `Edit "${o.parent}" (rename or move)`
+                                            }
+                                            className={`p-1.5 rounded-lg border transition-colors flex-shrink-0 cursor-pointer ${
+                                              isEditing
+                                                ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-500/20 text-indigo-600 dark:text-indigo-400'
+                                                : nameDup
+                                                  ? 'border-transparent text-zinc-300 dark:text-zinc-600 hover:bg-zinc-100 dark:hover:bg-zinc-800'
+                                                  : 'border-transparent text-zinc-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:border-zinc-200 dark:hover:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800'
+                                            }`}
+                                          >
+                                            <Pencil className="w-3 h-3" />
+                                          </button>
+                                        )}
+                                      </div>
+                                      {isAdmin &&
+                                        isEditing &&
+                                        renderEditPanel(
+                                          o.country,
+                                          o.parent,
+                                          o.phantom,
+                                          o.count,
+                                          current,
+                                          targets,
+                                          nameDup
+                                        )}
+                                    </div>
+                                  );
+                                })}
+                              </div>
                             </div>
-                            <div className="flex flex-wrap gap-1.5">
-                              {opts.map((o) => renderParentChip(o.country, o.parent, o.count))}
-                            </div>
-                          </div>
-                        ))
+                          );
+                        })
                       ) : (
                         parentTree.map((group) => {
                           const placeTargets = collectPlaceTargets(group.roots);

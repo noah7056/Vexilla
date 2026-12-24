@@ -7,6 +7,7 @@ import {
 import { Flag, TrashItem, ALL_CATEGORIES, ALL_CONTINENTS } from '../types';
 import { CONCEPT_SECTIONS } from '../data/concepts';
 import { db, testFirestoreConnection, handleFirestoreError, OperationType } from '../lib/firebase';
+import { isSubnationalFlag, getSubnationalCountry, getParentKey, parentLinkKey } from '../lib/subnational';
 import { collection, doc, setDoc, deleteDoc, onSnapshot, getDocs } from 'firebase/firestore';
 
 const STORAGE_KEY = 'vexillo_custom_flags';
@@ -83,6 +84,12 @@ interface FlagsContextType {
   // parent filter. Synced localStorage + Firestore like other taxonomy.
   parentLinks: Record<string, string>;
   setParentLink: (country: string, phantom: string, grandparent: string | null) => void;
+  renameSubdivision: (
+    country: string,
+    oldName: string,
+    newName: string,
+    options?: { renameFlag?: boolean; newParent?: string | null }
+  ) => { success: boolean; error?: string; updatedFlags: number; updatedLinks: number; merged?: boolean };
   addCustomFlag: (flag: Flag) => void;
   editCustomFlag: (flag: Flag) => void;
   deleteFlag: (id: string) => void;
@@ -1365,6 +1372,147 @@ export function FlagsProvider({ children }: { children: React.ReactNode }) {
     saveParentLinks(next);
   };
 
+  const renameSubdivision = (
+    country: string,
+    oldName: string,
+    newName: string,
+    options?: { renameFlag?: boolean; newParent?: string | null }
+  ): { success: boolean; error?: string; updatedFlags: number; updatedLinks: number; merged?: boolean } => {
+    const c = country.trim();
+    const from = oldName.trim();
+    const to = newName.trim();
+    const renameFlag = options?.renameFlag === true;
+    const hasNewParent = options?.newParent !== undefined;
+    const nextParentTrimmed = (options?.newParent || '').trim();
+
+    if (!c || !from) return { success: false, error: 'Subdivision name is required.', updatedFlags: 0, updatedLinks: 0 };
+    if (!to) return { success: false, error: 'New name cannot be empty.', updatedFlags: 0, updatedLinks: 0 };
+
+    const isRenaming = from !== to;
+    if (!isRenaming && !hasNewParent) {
+      return { success: true, updatedFlags: 0, updatedLinks: 0 };
+    }
+
+    const countryFlags = flags.filter(
+      (f) => isSubnationalFlag(f) && getSubnationalCountry(f) === c
+    );
+    const matchingRealFlags = countryFlags.filter((f) => (f.name || '').trim() === from);
+    if (renameFlag && isRenaming && matchingRealFlags.length > 1) {
+      return {
+        success: false,
+        error: `"${from}" matches ${matchingRealFlags.length} flags in ${c}. Rename them individually in the flag editor.`,
+        updatedFlags: 0,
+        updatedLinks: 0,
+      };
+    }
+
+    const targetRealExists =
+      isRenaming &&
+      countryFlags.some((f) => (f.name || '').trim().toLowerCase() === to.toLowerCase());
+    const targetPhantomExists =
+      isRenaming &&
+      countryFlags.some((f) => getParentKey(f).toLowerCase() === to.toLowerCase());
+    const merged = isRenaming && (targetRealExists || targetPhantomExists);
+
+    // Build all flag edits atomically to avoid stale-closure overwrites.
+    const customMap = new Map<string, Flag>(customFlags.map((f) => [f.id, f]));
+    let updatedFlags = 0;
+
+    countryFlags.forEach((f) => {
+      let changed = false;
+      let updated: Flag = f;
+
+      // Update child flags pointing to the renamed subdivision.
+      if (isRenaming && getParentKey(f) === from) {
+        updated = { ...updated, parentRegion: to };
+        changed = true;
+      }
+
+      // Update the real subdivision flag itself (name and/or parent).
+      if (renameFlag && (f.name || '').trim() === from) {
+        if (isRenaming) {
+          updated = { ...updated, name: to };
+          changed = true;
+        }
+        if (hasNewParent) {
+          const desiredParent = nextParentTrimmed && nextParentTrimmed !== to ? nextParentTrimmed : undefined;
+          if ((updated.parentRegion || undefined) !== desiredParent) {
+            updated = { ...updated, parentRegion: desiredParent };
+            changed = true;
+          }
+        }
+      }
+
+      if (changed) {
+        customMap.set(updated.id, updated);
+        setDoc(doc(db, 'custom_flags', updated.id), cleanObject(updated)).catch(() => {});
+        updatedFlags += 1;
+      }
+    });
+
+    if (updatedFlags > 0) {
+      const mergedCustom = Array.from(customMap.values());
+      setCustomFlags(mergedCustom);
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(mergedCustom));
+      } catch {}
+    }
+
+    // Update phantom placements (parentLinks) for this country.
+    const nextLinks: Record<string, string> = { ...parentLinks };
+    let updatedLinks = 0;
+    const prefix = `${c}|||`;
+    const oldLinkKey = parentLinkKey(c, from);
+    const newLinkKey = parentLinkKey(c, to);
+    const isPhantomNode = !renameFlag;
+
+    const oldPlacement = nextLinks[oldLinkKey];
+    if (isRenaming && oldLinkKey in nextLinks) {
+      delete nextLinks[oldLinkKey];
+      updatedLinks += 1;
+    }
+
+    if (isPhantomNode) {
+      if (hasNewParent) {
+        const desired = nextParentTrimmed && nextParentTrimmed !== to && !targetRealExists ? nextParentTrimmed : '';
+        if (desired) {
+          if (nextLinks[newLinkKey] !== desired) {
+            nextLinks[newLinkKey] = desired;
+            updatedLinks += 1;
+          }
+        } else if (newLinkKey in nextLinks) {
+          delete nextLinks[newLinkKey];
+          updatedLinks += 1;
+        }
+      } else if (isRenaming && oldPlacement && !targetRealExists && !(newLinkKey in nextLinks) && oldPlacement !== to) {
+        nextLinks[newLinkKey] = oldPlacement;
+        updatedLinks += 1;
+      }
+    }
+
+    // Update any other phantom in this country whose grandparent was `from`.
+    if (isRenaming) {
+      Object.keys(nextLinks).forEach((k) => {
+        if (!k.startsWith(prefix)) return;
+        const phantomName = k.slice(prefix.length);
+        if (nextLinks[k] === from) {
+          if (phantomName === to) {
+            delete nextLinks[k];
+          } else {
+            nextLinks[k] = to;
+          }
+          updatedLinks += 1;
+        }
+      });
+    }
+
+    if (updatedLinks > 0) {
+      saveParentLinks(nextLinks);
+    }
+
+    return { success: true, updatedFlags, updatedLinks, merged };
+  };
+
   const hasLocalChanges = customFlags.length > 0 || trash.length > 0 || permanentlyDeletedIds.length > 0 || (Object.values(customSubCategories) as string[][]).some(a => a.length > 0) || customCategories.length > 0 || (Object.values(customSections) as string[][]).some(a => a.length > 0) || Object.keys(parentLinks).length > 0;
 
   const clearLocalFlagsStorageOnly = () => {
@@ -1614,6 +1762,7 @@ export function FlagsProvider({ children }: { children: React.ReactNode }) {
         deleteSection,
         parentLinks,
         setParentLink,
+        renameSubdivision,
         addCustomFlag,
         editCustomFlag,
         deleteFlag,
