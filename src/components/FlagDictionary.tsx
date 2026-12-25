@@ -1125,7 +1125,11 @@ export function FlagDictionary({ progress }: FlagDictionaryProps) {
           {/* Custom Items Per Page Selector */}
           <div ref={perPageRef} className="relative flex-shrink-0">
             <div
-              className={`flex items-center gap-1.5 px-2.5 py-2 rounded-xl border bg-zinc-50 dark:bg-zinc-900 transition-all ${
+              onClick={() => {
+                setIsPerPageOpen(true);
+                document.getElementById('flag-dictionary-items-per-page')?.focus();
+              }}
+              className={`flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border bg-zinc-50 dark:bg-zinc-900 transition-all cursor-text ${
                 isPerPageOpen
                   ? 'border-indigo-500 ring-2 ring-indigo-500/30'
                   : 'border-zinc-200 dark:border-zinc-700 hover:border-zinc-300 dark:hover:border-zinc-600'
@@ -1169,14 +1173,6 @@ export function FlagDictionary({ progress }: FlagDictionaryProps) {
               <span className="text-xs font-semibold text-zinc-500 dark:text-zinc-400 whitespace-nowrap select-none">
                 per page
               </span>
-              <button
-                type="button"
-                aria-label="Toggle per page presets"
-                onClick={() => setIsPerPageOpen((prev) => !prev)}
-                className="p-0.5 rounded hover:bg-zinc-200/70 dark:hover:bg-zinc-700/70 text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 transition-colors cursor-pointer"
-              >
-                <ChevronDown className={`w-3.5 h-3.5 transition-transform ${isPerPageOpen ? 'rotate-180' : ''}`} />
-              </button>
             </div>
 
             {isPerPageOpen && (
@@ -1504,25 +1500,59 @@ export function FlagDictionary({ progress }: FlagDictionaryProps) {
         };
 
         const renderSectionList = (list: DisplayedSection[], isNested: boolean): ReactNode => {
-          const smallCollapsed = list.filter((s) => !s.isExpanded && s.totalSubtreeCount <= 2);
-          const useCompactGrid = smallCollapsed.length >= 3;
+          // Walk in strict A–Z order and group consecutive small sections (<= 2 flags)
+          // into runs. Run membership depends ONLY on size—never on isExpanded—so
+          // clicking a small card expands it in-place (col-span-full) without jumping.
+          type Run =
+            | { kind: 'single'; item: DisplayedSection }
+            | { kind: 'small-run'; items: DisplayedSection[] };
 
-          if (!useCompactGrid) {
-            return (
-              <div className={isNested ? 'space-y-2.5' : 'space-y-3.5'}>
-                {list.map((child) => renderSectionNode(child, isNested))}
-              </div>
-            );
-          }
+          const runs: Run[] = [];
+          let currentSmall: DisplayedSection[] = [];
 
-          const fullWidthItems = list.filter((s) => s.isExpanded || s.totalSubtreeCount > 2);
+          const flushSmall = () => {
+            if (currentSmall.length >= 3) {
+              runs.push({ kind: 'small-run', items: currentSmall });
+            } else {
+              currentSmall.forEach((item) => runs.push({ kind: 'single', item }));
+            }
+            currentSmall = [];
+          };
+
+          list.forEach((item) => {
+            if (item.totalSubtreeCount <= 2) {
+              currentSmall.push(item);
+            } else {
+              flushSmall();
+              runs.push({ kind: 'single', item });
+            }
+          });
+          flushSmall();
 
           return (
-            <div className={isNested ? 'space-y-3' : 'space-y-4'}>
-              {fullWidthItems.map((item) => renderSectionNode(item, isNested))}
-              <div className={`grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 ${isNested ? 'pl-3 sm:pl-4 border-l-2 border-zinc-200 dark:border-zinc-700/70' : ''}`}>
-                {smallCollapsed.map((item) => renderCompactGroupCard(item))}
-              </div>
+            <div className={isNested ? 'space-y-2.5' : 'space-y-3.5'}>
+              {runs.map((run) => {
+                if (run.kind === 'single') {
+                  return renderSectionNode(run.item, isNested);
+                }
+                const runKey = run.items.map((i) => i.key).join('||');
+                return (
+                  <div
+                    key={runKey}
+                    className={`grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 ${isNested ? 'pl-3 sm:pl-4 border-l-2 border-zinc-200 dark:border-zinc-700/70' : ''}`}
+                  >
+                    {run.items.map((item) =>
+                      item.isExpanded ? (
+                        <div key={item.key} className="col-span-full py-1">
+                          {renderSectionNode(item, false)}
+                        </div>
+                      ) : (
+                        renderCompactGroupCard(item)
+                      )
+                    )}
+                  </div>
+                );
+              })}
             </div>
           );
         };
