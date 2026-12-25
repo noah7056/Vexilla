@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect, Fragment, ReactNode } from 'react';
+import { useState, useMemo, useEffect, useRef, Fragment, ReactNode } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   Search,
@@ -92,7 +92,8 @@ const ALL_CONTINENTS: Continent[] = [
 ];
 
 type SortOption = 'name-asc' | 'name-desc' | 'continent' | 'category' | 'parent';
-type ItemsPerPage = 12 | 25 | 50 | 100 | 'All';
+type ItemsPerPage = number | 'All';
+const ITEMS_PER_PAGE_PRESETS: ItemsPerPage[] = [12, 25, 50, 100, 'All'];
 
 export function FlagDictionary({ progress }: FlagDictionaryProps) {
   const { flags: FLAGS, trash, isFirestoreConnected, getCategories, parentLinks } = useFlags();
@@ -136,9 +137,46 @@ export function FlagDictionary({ progress }: FlagDictionaryProps) {
   const [isClassifyOpen, setIsClassifyOpen] = useState(false);
   
   const [itemsPerPage, setItemsPerPage] = useState<ItemsPerPage>(12);
+  const [itemsPerPageInput, setItemsPerPageInput] = useState<string>('12');
+  const [isPerPageOpen, setIsPerPageOpen] = useState(false);
+  const perPageRef = useRef<HTMLDivElement>(null);
   const [displayedCount, setDisplayedCount] = useState<number>(12);
-  const [sectionExpandedOverrides, setSectionExpandedOverrides] = useState<Record<string, boolean>>({});
+  const [expandedSections, setExpandedSections] = useState<Set<string>>(new Set());
   const [fullyExpandedSections, setFullyExpandedSections] = useState<Set<string>>(new Set());
+
+  // Close custom per-page dropdown on outside click
+  useEffect(() => {
+    if (!isPerPageOpen) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (perPageRef.current && !perPageRef.current.contains(e.target as Node)) {
+        setIsPerPageOpen(false);
+        setItemsPerPageInput(itemsPerPage === 'All' ? 'All' : String(itemsPerPage));
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, [isPerPageOpen, itemsPerPage]);
+
+  const applyItemsPerPage = (val: ItemsPerPage) => {
+    setItemsPerPage(val);
+    setItemsPerPageInput(val === 'All' ? 'All' : String(val));
+    setIsPerPageOpen(false);
+  };
+
+  const commitPerPageInput = (raw: string) => {
+    const trimmed = raw.trim().toLowerCase();
+    if (trimmed === 'all') {
+      applyItemsPerPage('All');
+      return;
+    }
+    const parsed = parseInt(trimmed, 10);
+    if (!Number.isNaN(parsed) && parsed >= 1) {
+      const clamped = Math.min(parsed, 10000);
+      applyItemsPerPage(clamped);
+    } else {
+      setItemsPerPageInput(itemsPerPage === 'All' ? 'All' : String(itemsPerPage));
+    }
+  };
 
   const addSearchTag = (tagToAdd?: string) => {
     const val = (tagToAdd !== undefined ? tagToAdd : search).trim();
@@ -156,10 +194,9 @@ export function FlagDictionary({ progress }: FlagDictionaryProps) {
     setSearchTags([]);
   };
 
-  // Reset displayedCount and section overrides when filters or itemsPerPage changes
+  // Reset displayedCount and section expand overrides when filters or itemsPerPage changes
   useEffect(() => {
     setDisplayedCount(itemsPerPage === 'All' ? FLAGS.length : itemsPerPage);
-    setSectionExpandedOverrides({});
     setFullyExpandedSections(new Set());
   }, [debouncedSearch, searchTags, selectedCategories, selectedContinents, selectedStatuses, selectedSubOptions, selectedAdminTypes, selectedParents, selectedMastery, sortBy, showFavoritesOnly, itemsPerPage]);
 
@@ -688,6 +725,99 @@ export function FlagDictionary({ progress }: FlagDictionaryProps) {
     return roots.map((r) => buildTree(r, true, new Set()));
   }, [filteredFlags, groupByParent, canGroupByParent, FLAGS, parentLinks]);
 
+  // Collect all section keys for Expand All / group count summary
+  const allSectionKeys = useMemo(() => {
+    if (!groupedSectionRoots) return [] as string[];
+    const keys: string[] = [];
+    const walk = (list: typeof groupedSectionRoots) => {
+      list.forEach((node) => {
+        keys.push(node.key);
+        if (node.children.length > 0) walk(node.children);
+      });
+    };
+    walk(groupedSectionRoots);
+    return keys;
+  }, [groupedSectionRoots]);
+
+  // Build a stable signature for the current filter/view context so we freeze
+  // the initial open set ONCE per view change (collapsing a section never
+  // causes sections below it to pop open).
+  const groupedResetKey = useMemo(
+    () =>
+      JSON.stringify({
+        debouncedSearch,
+        searchTags,
+        selectedCategories,
+        selectedContinents,
+        selectedStatuses,
+        selectedSubOptions,
+        selectedAdminTypes,
+        selectedParents,
+        selectedMastery,
+        sortBy,
+        showFavoritesOnly,
+        groupByParent,
+      }),
+    [
+      debouncedSearch,
+      searchTags,
+      selectedCategories,
+      selectedContinents,
+      selectedStatuses,
+      selectedSubOptions,
+      selectedAdminTypes,
+      selectedParents,
+      selectedMastery,
+      sortBy,
+      showFavoritesOnly,
+      groupByParent,
+    ]
+  );
+
+  const lastResetKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!groupedSectionRoots) {
+      lastResetKeyRef.current = null;
+      return;
+    }
+    if (lastResetKeyRef.current === groupedResetKey) return;
+    lastResetKeyRef.current = groupedResetKey;
+    const hasTopLevel = groupedSectionRoots.some((s) => s.depth === 0);
+    const initial = new Set<string>();
+    if (hasTopLevel) {
+      groupedSectionRoots.forEach((s) => {
+        if (s.depth === 0) initial.add(s.key);
+      });
+    } else if (groupedSectionRoots.length > 0) {
+      initial.add(groupedSectionRoots[0].key);
+    }
+    setExpandedSections(initial);
+    setFullyExpandedSections(new Set());
+  }, [groupedSectionRoots, groupedResetKey]);
+
+  const getPreviewFlags = (
+    node: { flags: Flag[]; children: typeof groupedSectionRoots extends (infer U)[] | null ? U[] : never[] },
+    limit = 3
+  ): Flag[] => {
+    const out: Flag[] = [];
+    const seen = new Set<string>();
+    const collect = (n: typeof node) => {
+      for (const f of n.flags) {
+        if (out.length >= limit) return;
+        if (!seen.has(f.id)) {
+          seen.add(f.id);
+          out.push(f);
+        }
+      }
+      for (const child of n.children) {
+        if (out.length >= limit) return;
+        collect(child);
+      }
+    };
+    collect(node);
+    return out;
+  };
+
   type DisplayedSection = {
     key: string;
     title: string;
@@ -695,6 +825,7 @@ export function FlagDictionary({ progress }: FlagDictionaryProps) {
     parent: string;
     depth: number;
     flags: Flag[];
+    previewFlags: Flag[];
     isExpanded: boolean;
     totalCount: number;
     totalSubtreeCount: number;
@@ -706,63 +837,24 @@ export function FlagDictionary({ progress }: FlagDictionaryProps) {
 
   const displayedSections = useMemo(() => {
     if (!groupedSectionRoots) return null;
-    const hasTopLevel = groupedSectionRoots.some((s) => s.depth === 0);
-    let remainingBudget = itemsPerPage === 'All' ? Number.POSITIVE_INFINITY : displayedCount;
-    let hasHiddenExpandableFlags = false;
+    const perSectionCap = itemsPerPage === 'All' ? Number.POSITIVE_INFINITY : itemsPerPage;
 
     const resolveNode = (
-      section: (typeof groupedSectionRoots)[number],
-      isRoot: boolean,
-      idx: number
+      section: (typeof groupedSectionRoots)[number]
     ): DisplayedSection => {
-      const hasOverride = section.key in sectionExpandedOverrides;
-      const isManuallyCollapsed = hasOverride && sectionExpandedOverrides[section.key] === false;
-      const isManuallyExpanded = hasOverride && sectionExpandedOverrides[section.key] === true;
-      const isDefaultExpanded = isRoot && (hasTopLevel ? section.depth === 0 : idx === 0);
-      const isFullyExpanded =
-        fullyExpandedSections.has(section.key) ||
-        itemsPerPage === 'All' ||
-        isManuallyExpanded;
-
-      // Auto-expand sections in top-down order only while pagination budget remains
-      // (respecting sections the user explicitly collapsed).
-      const shouldAutoExpand =
-        !isManuallyCollapsed &&
-        !isDefaultExpanded &&
-        !isManuallyExpanded &&
-        remainingBudget > 0 &&
-        section.totalSubtreeCount > 0;
-
-      const isExpanded = isManuallyCollapsed
-        ? false
-        : isManuallyExpanded || isDefaultExpanded || shouldAutoExpand;
+      const isExpanded = expandedSections.has(section.key);
+      const isFullyExpanded = fullyExpandedSections.has(section.key) || itemsPerPage === 'All';
 
       let visibleInSection: Flag[] = [];
       if (isExpanded && section.flags.length > 0) {
-        if (isFullyExpanded) {
-          // Manually expanded / "Show all" sections show all their own flags
-          // without draining the pagination budget from other sections.
-          visibleInSection = section.flags;
-        } else {
-          const take = Math.max(0, Math.min(remainingBudget, section.flags.length));
-          visibleInSection = section.flags.slice(0, take);
-          remainingBudget -= take;
-        }
+        visibleInSection = isFullyExpanded
+          ? section.flags
+          : section.flags.slice(0, perSectionCap);
       }
 
-      if (!isManuallyCollapsed && !isFullyExpanded && visibleInSection.length < section.flags.length) {
-        hasHiddenExpandableFlags = true;
-      }
-
-      // Resolve children whenever the parent is expanded, OR even while checking
-      // if a manually collapsed section still hides expandable descendants.
       const resolvedChildren = isExpanded
-        ? section.children.map((child, ci) => resolveNode(child, false, ci))
+        ? section.children.map((child) => resolveNode(child))
         : [];
-
-      if (!isExpanded && !isManuallyCollapsed && section.totalSubtreeCount > 0) {
-        hasHiddenExpandableFlags = true;
-      }
 
       return {
         key: section.key,
@@ -771,6 +863,7 @@ export function FlagDictionary({ progress }: FlagDictionaryProps) {
         parent: section.parent,
         depth: section.depth,
         flags: section.flags,
+        previewFlags: getPreviewFlags(section, 3),
         isExpanded,
         totalCount: section.flags.length,
         totalSubtreeCount: section.totalSubtreeCount,
@@ -781,9 +874,10 @@ export function FlagDictionary({ progress }: FlagDictionaryProps) {
       };
     };
 
-    const sections = groupedSectionRoots.map((section, idx) => resolveNode(section, true, idx));
-    return { sections, hasHiddenExpandableFlags };
-  }, [groupedSectionRoots, sectionExpandedOverrides, fullyExpandedSections, displayedCount, itemsPerPage]);
+    return {
+      sections: groupedSectionRoots.map((section) => resolveNode(section)),
+    };
+  }, [groupedSectionRoots, expandedSections, fullyExpandedSections, itemsPerPage]);
 
   const flatVisibleSections = useMemo(() => {
     if (!displayedSections) return null;
@@ -805,19 +899,37 @@ export function FlagDictionary({ progress }: FlagDictionaryProps) {
     return visibleFlags.length;
   }, [flatVisibleSections, visibleFlags]);
 
-  const hasMoreGroupedFlags = Boolean(displayedSections?.hasHiddenExpandableFlags);
-
   const toggleSectionExpanded = (key: string, currentExpanded: boolean) => {
-    setSectionExpandedOverrides((prev) => ({ ...prev, [key]: !currentExpanded }));
+    setExpandedSections((prev) => {
+      const next = new Set(prev);
+      if (currentExpanded) {
+        next.delete(key);
+      } else {
+        next.add(key);
+      }
+      return next;
+    });
   };
 
   const showAllInSection = (key: string) => {
-    setSectionExpandedOverrides((prev) => ({ ...prev, [key]: true }));
+    setExpandedSections((prev) => {
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
     setFullyExpandedSections((prev) => {
       const next = new Set(prev);
       next.add(key);
       return next;
     });
+  };
+
+  const expandAllSections = () => {
+    setExpandedSections(new Set(allSectionKeys));
+  };
+
+  const collapseAllSections = () => {
+    setExpandedSections(new Set());
   };
 
 
@@ -1010,24 +1122,95 @@ export function FlagDictionary({ progress }: FlagDictionaryProps) {
             </button>
           )}
 
-          {/* Items Per Page Selector */}
-          <div className="flex items-center gap-2 min-w-[130px]">
-            <Layers className="w-4 h-4 text-zinc-400 dark:text-zinc-500 flex-shrink-0" />
-            <select
-              id="flag-dictionary-items-per-page"
-              value={itemsPerPage}
-              onChange={(e) => {
-                const val = e.target.value;
-                setItemsPerPage(val === 'All' ? 'All' : Number(val) as ItemsPerPage);
-              }}
-              className="w-full py-2.5 px-3 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-900 text-zinc-800 dark:text-zinc-200 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+          {/* Custom Items Per Page Selector */}
+          <div ref={perPageRef} className="relative flex-shrink-0">
+            <div
+              className={`flex items-center gap-1.5 px-2.5 py-2 rounded-xl border bg-zinc-50 dark:bg-zinc-900 transition-all ${
+                isPerPageOpen
+                  ? 'border-indigo-500 ring-2 ring-indigo-500/30'
+                  : 'border-zinc-200 dark:border-zinc-700 hover:border-zinc-300 dark:hover:border-zinc-600'
+              }`}
             >
-              <option value="12">12 per page</option>
-              <option value="25">25 per page</option>
-              <option value="50">50 per page</option>
-              <option value="100">100 per page</option>
-              <option value="All">All flags</option>
-            </select>
+              <Layers className="w-4 h-4 text-zinc-400 dark:text-zinc-500 flex-shrink-0" />
+              <input
+                id="flag-dictionary-items-per-page"
+                type="text"
+                inputMode="numeric"
+                aria-label="Flags per page"
+                value={itemsPerPageInput}
+                onFocus={(e) => {
+                  setIsPerPageOpen(true);
+                  e.target.select();
+                }}
+                onChange={(e) => {
+                  setItemsPerPageInput(e.target.value);
+                  setIsPerPageOpen(true);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    commitPerPageInput(itemsPerPageInput);
+                    (e.target as HTMLInputElement).blur();
+                  } else if (e.key === 'Escape') {
+                    setItemsPerPageInput(itemsPerPage === 'All' ? 'All' : String(itemsPerPage));
+                    setIsPerPageOpen(false);
+                    (e.target as HTMLInputElement).blur();
+                  }
+                }}
+                onBlur={() => {
+                  // Delay slightly so clicking a preset option fires first
+                  setTimeout(() => {
+                    if (perPageRef.current && !perPageRef.current.contains(document.activeElement)) {
+                      commitPerPageInput(itemsPerPageInput);
+                    }
+                  }, 0);
+                }}
+                className="w-11 text-center bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-md px-1 py-0.5 text-xs font-bold text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-indigo-500"
+              />
+              <span className="text-xs font-semibold text-zinc-500 dark:text-zinc-400 whitespace-nowrap select-none">
+                per page
+              </span>
+              <button
+                type="button"
+                aria-label="Toggle per page presets"
+                onClick={() => setIsPerPageOpen((prev) => !prev)}
+                className="p-0.5 rounded hover:bg-zinc-200/70 dark:hover:bg-zinc-700/70 text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 transition-colors cursor-pointer"
+              >
+                <ChevronDown className={`w-3.5 h-3.5 transition-transform ${isPerPageOpen ? 'rotate-180' : ''}`} />
+              </button>
+            </div>
+
+            {isPerPageOpen && (
+              <div
+                role="listbox"
+                aria-label="Per page presets"
+                className="absolute right-0 mt-1.5 w-36 bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl shadow-lg py-1 z-30"
+              >
+                {ITEMS_PER_PAGE_PRESETS.map((preset) => {
+                  const isActive = itemsPerPage === preset;
+                  const label = preset === 'All' ? 'All' : String(preset);
+                  return (
+                    <button
+                      key={label}
+                      type="button"
+                      role="option"
+                      aria-selected={isActive}
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        applyItemsPerPage(preset);
+                      }}
+                      className={`w-full flex items-center justify-between px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                        isActive
+                          ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-900/40 dark:text-indigo-300'
+                          : 'text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-700/70'
+                      }`}
+                    >
+                      <span>{label === 'All' ? 'All flags' : `${label} per page`}</span>
+                      {isActive && <Check className="w-3.5 h-3.5 flex-shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           {/* Favorites Filter */}
@@ -1264,12 +1447,84 @@ export function FlagDictionary({ progress }: FlagDictionaryProps) {
           );
         };
 
-        const showLoadMore = displayedSections
-          ? hasMoreGroupedFlags
-          : visibleFlags.length < filteredFlags.length;
+        const showLoadMore = !displayedSections && visibleFlags.length < filteredFlags.length;
 
         const handleLoadMore = () => {
           setDisplayedCount((prev) => prev + (itemsPerPage === 'All' ? filteredFlags.length : itemsPerPage));
+        };
+
+        const renderPreviewThumbs = (previewFlags: Flag[]) => {
+          if (previewFlags.length === 0) return null;
+          return (
+            <div className="flex items-center -space-x-1 ml-1 flex-shrink-0">
+              {previewFlags.map((pf) => (
+                <div
+                  key={pf.id}
+                  className="w-6 h-4 rounded-[3px] bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-600 overflow-hidden flex items-center justify-center shadow-xs"
+                  title={pf.name}
+                >
+                  <FlagImage
+                    flag={pf}
+                    alt={pf.name}
+                    className="w-full h-full object-contain"
+                  />
+                </div>
+              ))}
+            </div>
+          );
+        };
+
+        const renderCompactGroupCard = (section: DisplayedSection) => {
+          const badgeCount = section.totalCount === 0
+            ? `${section.totalSubtreeCount}`
+            : section.totalSubtreeCount > section.totalCount
+              ? `${section.totalCount} · ${section.totalSubtreeCount}`
+              : `${section.totalCount}`;
+
+          return (
+            <button
+              key={section.key}
+              type="button"
+              onClick={() => toggleSectionExpanded(section.key, false)}
+              aria-expanded={false}
+              className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800/80 hover:border-indigo-300 dark:hover:border-indigo-600 hover:bg-zinc-50 dark:hover:bg-zinc-800 transition-all cursor-pointer text-left group/card"
+            >
+              <div className="flex items-center gap-1.5 min-w-0">
+                <ChevronRight className="w-3.5 h-3.5 text-zinc-400 group-hover/card:text-indigo-500 flex-shrink-0" />
+                <span className="text-[11px] font-bold uppercase tracking-wider text-zinc-700 dark:text-zinc-200 truncate">
+                  {section.title}
+                </span>
+                <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-zinc-100 dark:bg-zinc-700 text-zinc-600 dark:text-zinc-300 font-bold flex-shrink-0">
+                  {badgeCount}
+                </span>
+              </div>
+              {renderPreviewThumbs(section.previewFlags)}
+            </button>
+          );
+        };
+
+        const renderSectionList = (list: DisplayedSection[], isNested: boolean): ReactNode => {
+          const smallCollapsed = list.filter((s) => !s.isExpanded && s.totalSubtreeCount <= 2);
+          const useCompactGrid = smallCollapsed.length >= 3;
+
+          if (!useCompactGrid) {
+            return (
+              <div className={isNested ? 'space-y-2.5' : 'space-y-3.5'}>
+                {list.map((child) => renderSectionNode(child, isNested))}
+              </div>
+            );
+          }
+
+          const fullWidthItems = list.filter((s) => s.isExpanded || s.totalSubtreeCount > 2);
+
+          return (
+            <div className={isNested ? 'space-y-3' : 'space-y-4'}>
+              {fullWidthItems.map((item) => renderSectionNode(item, isNested))}
+              <div className={`grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 ${isNested ? 'pl-3 sm:pl-4 border-l-2 border-zinc-200 dark:border-zinc-700/70' : ''}`}>
+                {smallCollapsed.map((item) => renderCompactGroupCard(item))}
+              </div>
+            </div>
+          );
         };
 
         const renderSectionNode = (section: DisplayedSection, isNested = false): ReactNode => {
@@ -1291,19 +1546,20 @@ export function FlagDictionary({ progress }: FlagDictionaryProps) {
                   type="button"
                   onClick={() => toggleSectionExpanded(section.key, section.isExpanded)}
                   aria-expanded={section.isExpanded}
-                  className="flex items-center gap-2 text-left group/header cursor-pointer py-1 pr-2 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800/70 transition-colors"
+                  className="flex items-center gap-2 text-left group/header cursor-pointer py-1 pr-2 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800/70 transition-colors min-w-0"
                 >
                   {section.isExpanded ? (
                     <ChevronDown className="w-4 h-4 text-zinc-400 group-hover/header:text-zinc-600 dark:group-hover/header:text-zinc-200 flex-shrink-0" />
                   ) : (
                     <ChevronRight className="w-4 h-4 text-zinc-400 group-hover/header:text-zinc-600 dark:group-hover/header:text-zinc-200 flex-shrink-0" />
                   )}
-                  <span className="text-xs font-bold uppercase tracking-wider text-zinc-600 dark:text-zinc-300 group-hover/header:text-zinc-900 dark:group-hover/header:text-white">
+                  <span className="text-xs font-bold uppercase tracking-wider text-zinc-600 dark:text-zinc-300 group-hover/header:text-zinc-900 dark:group-hover/header:text-white truncate">
                     {section.title}
                   </span>
-                  <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-zinc-200 dark:bg-zinc-700 text-zinc-700 dark:text-zinc-200 font-bold">
+                  <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-zinc-200 dark:bg-zinc-700 text-zinc-700 dark:text-zinc-200 font-bold flex-shrink-0">
                     {badgeCount}
                   </span>
+                  {!section.isExpanded && renderPreviewThumbs(section.previewFlags)}
                 </button>
 
                 <span className="flex-1 h-px bg-zinc-200 dark:bg-zinc-700" />
@@ -1326,22 +1582,57 @@ export function FlagDictionary({ progress }: FlagDictionaryProps) {
                       {section.shownFlags.map((flag) => renderFlagCard(flag))}
                     </div>
                   )}
-                  {section.children.length > 0 && (
-                    <div className="space-y-2.5">
-                      {section.children.map((child) => renderSectionNode(child, true))}
-                    </div>
-                  )}
+                  {section.children.length > 0 && renderSectionList(section.children, true)}
                 </div>
               )}
             </section>
           );
         };
 
+        const allExpanded = allSectionKeys.length > 0 && allSectionKeys.every((k) => expandedSections.has(k));
+        const noneExpanded = expandedSections.size === 0;
+
         return (
           <div className="pb-20">
             {displayedSections ? (
               <div className="space-y-4">
-                {displayedSections.sections.map((section) => renderSectionNode(section, false))}
+                {/* Grouped Mode Toolbar */}
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-zinc-200/80 dark:border-zinc-700/70">
+                  <span className="text-xs font-medium text-zinc-500 dark:text-zinc-400">
+                    Showing <span className="font-bold text-zinc-700 dark:text-zinc-200">{totalShownCount}</span> of{' '}
+                    <span className="font-bold text-zinc-700 dark:text-zinc-200">{filteredFlags.length}</span> flags ·{' '}
+                    <span className="font-bold text-zinc-700 dark:text-zinc-200">{allSectionKeys.length}</span>{' '}
+                    {allSectionKeys.length === 1 ? 'group' : 'groups'}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={expandAllSections}
+                      disabled={allExpanded}
+                      className={`text-[11px] font-semibold px-2.5 py-1 rounded-lg border transition-colors ${
+                        allExpanded
+                          ? 'border-zinc-200 dark:border-zinc-700/60 text-zinc-400 dark:text-zinc-500 cursor-not-allowed'
+                          : 'border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer'
+                      }`}
+                    >
+                      Expand all
+                    </button>
+                    <button
+                      type="button"
+                      onClick={collapseAllSections}
+                      disabled={noneExpanded}
+                      className={`text-[11px] font-semibold px-2.5 py-1 rounded-lg border transition-colors ${
+                        noneExpanded
+                          ? 'border-zinc-200 dark:border-zinc-700/60 text-zinc-400 dark:text-zinc-500 cursor-not-allowed'
+                          : 'border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer'
+                      }`}
+                    >
+                      Collapse all
+                    </button>
+                  </div>
+                </div>
+
+                {renderSectionList(displayedSections.sections, false)}
               </div>
             ) : (
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3.5 sm:gap-4">
