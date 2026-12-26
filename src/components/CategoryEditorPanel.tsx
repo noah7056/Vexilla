@@ -16,8 +16,6 @@ import { motion } from 'motion/react';
 import {
   useFlags,
   CATEGORIES_WITH_SUBCATEGORIES,
-  FICTIONAL_SECTION_NAMES,
-  FictionalSectionName,
 } from '../contexts/FlagsContext';
 import { ALL_CATEGORIES } from '../types';
 
@@ -60,8 +58,8 @@ export function CategoryEditorPanel() {
     addSubCategory,
     renameSubCategory,
     deleteSubCategory,
-    getFictionalSection,
-    setFictionalSubCategorySection,
+    getSubCategorySection,
+    setSubCategorySection,
     getSections,
     getSectionFlagCount,
     addSection,
@@ -85,7 +83,7 @@ export function CategoryEditorPanel() {
   const [subParent, setSubParent] = useState<string>(CATEGORIES_WITH_SUBCATEGORIES[0] as string);
   const [subSearch, setSubSearch] = useState('');
   const [newSub, setNewSub] = useState('');
-  const [newSubFictionalSection, setNewSubFictionalSection] = useState<FictionalSectionName>('Franchises / Universes');
+  const [newSubSection, setNewSubSection] = useState<string>('');
   const [editingSub, setEditingSub] = useState<string | null>(null);
   const [editSubValue, setEditSubValue] = useState('');
   const [deletingSub, setDeletingSub] = useState<string | null>(null);
@@ -165,6 +163,11 @@ export function CategoryEditorPanel() {
 
   // Sub-categories list
   const liveSubs = getSubCategories(subParent);
+  const subSectionOptions = getSections(subParent);
+  const hasSubSections = subSectionOptions.length > 0;
+  const effectiveNewSubSection = subSectionOptions.includes(newSubSection)
+    ? newSubSection
+    : (subSectionOptions[0] || '');
   const filteredSubs = useMemo(() => {
     const q = subSearch.trim().toLowerCase();
     if (!q) return liveSubs;
@@ -174,16 +177,13 @@ export function CategoryEditorPanel() {
   const subMoveTargets = deletingSub ? liveSubs.filter(s => s !== deletingSub) : liveSubs;
 
   const handleAddSub = () => {
-    const res = addSubCategory(
-      subParent,
-      newSub,
-      subParent === 'Fictional' ? newSubFictionalSection : undefined
-    );
+    const chosenSection = hasSubSections ? effectiveNewSubSection : undefined;
+    const res = addSubCategory(subParent, newSub, chosenSection);
     if (!res.success) { flashError(res.error || 'Failed to add.'); return; }
     setNewSub('');
     flashNotice(
-      subParent === 'Fictional'
-        ? `"${newSub.trim()}" added to Fictional (${newSubFictionalSection}).`
+      chosenSection
+        ? `"${newSub.trim()}" added to ${subParent} (${chosenSection}).`
         : `"${newSub.trim()}" added to ${subParent}.`
     );
   };
@@ -435,14 +435,14 @@ export function CategoryEditorPanel() {
             placeholder={`New ${subLabel.toLowerCase()} name`}
             className="flex-1 min-w-0 px-3 py-2 bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl focus:ring-2 focus:ring-indigo-500 outline-none text-zinc-900 dark:text-white text-sm"
           />
-          {subParent === 'Fictional' && (
+          {hasSubSections && (
             <select
-              value={newSubFictionalSection}
-              onChange={e => setNewSubFictionalSection(e.target.value as FictionalSectionName)}
-              title="Choose which Fictional section this entry belongs in"
+              value={effectiveNewSubSection}
+              onChange={e => setNewSubSection(e.target.value)}
+              title={`Choose which ${(SECTION_LABELS[subParent] || 'section').toLowerCase()} this entry belongs in`}
               className="px-3 py-2 bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl focus:ring-2 focus:ring-indigo-500 outline-none text-zinc-900 dark:text-white text-sm"
             >
-              {FICTIONAL_SECTION_NAMES.map(s => (
+              {subSectionOptions.map(s => (
                 <option key={s} value={s}>{s}</option>
               ))}
             </select>
@@ -492,27 +492,28 @@ export function CategoryEditorPanel() {
                       <div className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 truncate" title={name}>{name}</div>
                       <div className="text-[11px] text-zinc-500 dark:text-zinc-400">{count} flag{count === 1 ? '' : 's'}{count === 0 && ' • empty'}</div>
                     </div>
-                    {subParent === 'Fictional' && (() => {
-                      const currentSec = getFictionalSection(name);
+                    {hasSubSections && (() => {
+                      const currentSec = getSubCategorySection(subParent, name);
+                      const inOptions = Boolean(currentSec && subSectionOptions.includes(currentSec));
                       return (
                         <select
-                          value={currentSec || ''}
+                          value={inOptions ? (currentSec as string) : ''}
                           onChange={e => {
-                            const val = e.target.value as FictionalSectionName;
-                            if (val === 'Franchises / Universes' || val === 'Media') {
-                              setFictionalSubCategorySection(name, val);
+                            const val = e.target.value;
+                            if (val) {
+                              setSubCategorySection(subParent, name, val);
                               flashNotice(`Moved "${name}" to ${val}.`);
                             }
                           }}
-                          title="Assign Fictional section"
+                          title={`Assign ${(SECTION_LABELS[subParent] || 'section').toLowerCase()}`}
                           className={`px-2 py-1 rounded-lg border text-[11px] font-medium outline-none focus:ring-2 focus:ring-indigo-500 shrink-0 ${
-                            currentSec
+                            inOptions
                               ? 'bg-zinc-50 dark:bg-zinc-900 border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300'
                               : 'bg-amber-50 dark:bg-amber-900/30 border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300'
                           }`}
                         >
-                          {!currentSec && <option value="" disabled>Other (assign…)</option>}
-                          {FICTIONAL_SECTION_NAMES.map(s => (
+                          {!inOptions && <option value="" disabled>Other (assign…)</option>}
+                          {subSectionOptions.map(s => (
                             <option key={s} value={s}>{s}</option>
                           ))}
                         </select>

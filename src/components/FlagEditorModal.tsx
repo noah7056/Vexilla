@@ -131,6 +131,8 @@ export function FlagEditorModal({ flagToEdit, onClose, initialTab = 'flag' }: Fl
     addSubCategory,
     getFictionalSection,
     setFictionalSubCategorySection,
+    getSubCategorySection,
+    setSubCategorySection,
   } = useFlags();
 
   const [activeTab, setActiveTab] = useState<EditorTab>(initialTab);
@@ -306,6 +308,18 @@ export function FlagEditorModal({ flagToEdit, onClose, initialTab = 'flag' }: Fl
         } else {
           addSubCategory('Fictional', trimmed, targetSection);
         }
+      } else if (hasSection) {
+        const targetSection = continent || (category === 'Concepts' ? 'Concepts' : '');
+        if (category === 'Concepts' && !continent) {
+          setContinent('Concepts' as Continent);
+        }
+        if (targetSection) {
+          if (allSubOptions.includes(trimmed)) {
+            setSubCategorySection(category, trimmed, targetSection);
+          } else {
+            addSubCategory(category, trimmed, targetSection);
+          }
+        }
       }
       setAddingCustom(false);
       setCustomValue('');
@@ -333,7 +347,7 @@ export function FlagEditorModal({ flagToEdit, onClose, initialTab = 'flag' }: Fl
       return allSubOptions.filter(u => getFictionalSection(u) === fictionalSection);
     }
     if (category === 'Concepts' && continent) {
-      return allSubOptions.filter(u => getConceptSectionForSubcategory(u, FLAGS) === continent);
+      return allSubOptions.filter(u => (getSubCategorySection('Concepts', u) || getConceptSectionForSubcategory(u, FLAGS)) === continent);
     }
     return allSubOptions;
   }, [category, fictionalSection, continent, allSubOptions, FLAGS, getFictionalSection]);
@@ -709,11 +723,9 @@ export function FlagEditorModal({ flagToEdit, onClose, initialTab = 'flag' }: Fl
                         const next = e.target.value as Continent | '';
                         setContinent(next);
                         // Keep the sub-category consistent with the chosen section.
-                        if (next && country && getConceptSectionForSubcategory(country, FLAGS) !== next) {
+                        if (next && country && (getSubCategorySection('Concepts', country) || getConceptSectionForSubcategory(country, FLAGS)) !== next && !addingCustom) {
                           setCountry('');
                         }
-                        setAddingCustom(false);
-                        setCustomValue('');
                       }}
                       className="w-full px-3 py-2 bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl focus:ring-2 focus:ring-indigo-500 outline-none text-zinc-900 dark:text-white text-sm"
                     >
@@ -782,6 +794,11 @@ export function FlagEditorModal({ flagToEdit, onClose, initialTab = 'flag' }: Fl
                             Will be placed in <strong>{fictionalSection || 'Franchises / Universes'}</strong> (change via the Section dropdown above).
                           </p>
                         )}
+                        {category !== 'Fictional' && hasSection && (
+                          <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                            Will be placed in <strong>{continent || (category === 'Concepts' ? 'Concepts' : 'Other')}</strong> (change via the {sectionLabel} dropdown above).
+                          </p>
+                        )}
                       </div>
                     ) : (
                       <div className="flex gap-1.5">
@@ -794,7 +811,7 @@ export function FlagEditorModal({ flagToEdit, onClose, initialTab = 'flag' }: Fl
                               setFictionalSection(getFictionalSection(next) || '');
                             }
                             if (category === 'Concepts' && next) {
-                              const section = getConceptSectionForSubcategory(next, FLAGS);
+                              const section = getSubCategorySection('Concepts', next) || getConceptSectionForSubcategory(next, FLAGS);
                               if (section) setContinent(section as Continent);
                             }
                           }}

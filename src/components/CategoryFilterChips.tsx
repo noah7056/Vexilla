@@ -29,7 +29,7 @@ export function CategoryFilterChips({
   rightAction,
   flagsPool: initialFlagsPool,
 }: CategoryFilterChipsProps) {
-  const { flags: FLAGS, getCategories, customFlags, customSubCategories, effectiveBuiltInFlags, getFictionalSection } = useFlags();
+  const { flags: FLAGS, getCategories, customFlags, customSubCategories, effectiveBuiltInFlags, getFictionalSection, getSubCategorySection } = useFlags();
   const flagsPool = initialFlagsPool || FLAGS;
   const allCats: string[] = useMemo(() => {
     try {
@@ -410,11 +410,8 @@ export function CategoryFilterChips({
                           // continent when it is a known section, otherwise the option
                           // name itself for legacy section-named values, else 'Other'.
                           const sectionOf = (opt: string) => {
-                            const owner = availableFlags.find((f) => f.country === opt);
-                            if (owner?.continent && sections.includes(owner.continent)) {
-                              return owner.continent;
-                            }
-                            if (sections.includes(opt)) return opt;
+                            const resolved = getSubCategorySection('Concepts', opt);
+                            if (resolved && sections.includes(resolved)) return resolved;
                             return 'Other';
                           };
 
@@ -481,22 +478,17 @@ export function CategoryFilterChips({
                           const SECTION_ORDER = ['Africa', 'Asia', 'Europe', 'North America', 'South America', 'Oceania', 'Others'];
 
                           const orgGrouped: Record<string, Set<string>> = {};
-                          availableFlags.forEach((f) => {
-                            if (!f.country) return;
-                            const section = f.continent === 'Global' ? 'Others' : (f.continent || 'Others');
-                            if (!orgGrouped[section]) orgGrouped[section] = new Set();
-                            orgGrouped[section].add(f.country);
-                          });
-                          // Include admin-created empty sub-categories under Others
                           getMergedOptions(cat).forEach(opt => {
-                            const already = Object.values(orgGrouped).some(s => s.has(opt));
-                            if (!already) {
-                              if (!orgGrouped['Others']) orgGrouped['Others'] = new Set();
-                              orgGrouped['Others'].add(opt);
-                            }
+                            const resolved = getSubCategorySection('Organizations', opt);
+                            const section = !resolved || resolved === 'Global' ? 'Others' : resolved;
+                            if (!orgGrouped[section]) orgGrouped[section] = new Set();
+                            orgGrouped[section].add(opt);
                           });
 
-                          const orgSortedSections = SECTION_ORDER.filter(
+                          const extraSections = Object.keys(orgGrouped)
+                            .filter(s => !SECTION_ORDER.includes(s))
+                            .sort();
+                          const orgSortedSections = [...SECTION_ORDER, ...extraSections].filter(
                             s => orgGrouped[s] && orgGrouped[s].size > 0
                           );
                           const orgFilteredGroups = orgSortedSections
@@ -548,55 +540,14 @@ export function CategoryFilterChips({
                           ));
                         }
 
-                        // For Provinces & Territories and Indigenous populations, group each country under its single primary continent
-                        const PRIMARY_COUNTRY_CONTINENTS: Record<string, string> = {
-                          'United States': 'North America',
-                          'Chile': 'South America',
-                          'France': 'Europe',
-                          'United Kingdom': 'Europe',
-                          'Netherlands': 'Europe',
-                          'Russia': 'Europe',
-                          'Georgia': 'Europe',
-                          'Australia': 'Oceania',
-                          'New Zealand': 'Oceania',
-                          'Spain': 'Europe',
-                          'Portugal': 'Europe',
-                          'Denmark': 'Europe',
-                          'Norway': 'Europe',
-                          'China': 'Asia',
-                          'Ecuador': 'South America',
-                          'Argentina': 'South America',
-                          'Canada': 'North America',
-                          'Brazil': 'South America',
-                          'Japan': 'Asia',
-                          'India': 'Asia',
-                          'Germany': 'Europe',
-                          'Italy': 'Europe',
-                          'Mexico': 'North America',
-                          'South Africa': 'Africa'
-                        };
-
-                        const countryToContinentMap: Record<string, string> = {};
-                        availableFlags.forEach((f) => {
-                          if (f.country && !countryToContinentMap[f.country]) {
-                            if (PRIMARY_COUNTRY_CONTINENTS[f.country]) {
-                              countryToContinentMap[f.country] = PRIMARY_COUNTRY_CONTINENTS[f.country];
-                            } else {
-                              countryToContinentMap[f.country] = f.continent || 'Other';
-                            }
-                          }
-                        });
-                        // Include admin-created empty sub-categories (grouped under Other)
-                        getMergedOptions(cat).forEach(opt => {
-                          if (!countryToContinentMap[opt]) {
-                            countryToContinentMap[opt] = 'Other';
-                          }
-                        });
-
+                        // For Provinces & Territories, Indigenous, Languages, and custom categories,
+                        // resolve each option's section via the unified sub-category section map
+                        // (falling back to primary continent / flag continent / 'Other').
                         const grouped: Record<string, Set<string>> = {};
-                        Object.entries(countryToContinentMap).forEach(([country, cont]) => {
+                        getMergedOptions(cat).forEach(opt => {
+                          const cont = getSubCategorySection(cat, opt) || 'Other';
                           if (!grouped[cont]) grouped[cont] = new Set();
-                          grouped[cont].add(country);
+                          grouped[cont].add(opt);
                         });
 
                         const sortedContinents = Object.keys(grouped).sort();

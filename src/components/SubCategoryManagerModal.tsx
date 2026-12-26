@@ -14,8 +14,6 @@ import {
 import {
   useFlags,
   CATEGORIES_WITH_SUBCATEGORIES,
-  FICTIONAL_SECTION_NAMES,
-  FictionalSectionName,
 } from '../contexts/FlagsContext';
 
 interface SubCategoryManagerModalProps {
@@ -42,8 +40,9 @@ export function SubCategoryManagerModal({ isOpen, onClose, initialCategory }: Su
     addSubCategory,
     renameSubCategory,
     deleteSubCategory,
-    getFictionalSection,
-    setFictionalSubCategorySection,
+    getSections,
+    getSubCategorySection,
+    setSubCategorySection,
   } = useFlags();
 
   const [selectedCategory, setSelectedCategory] = useState<string>(
@@ -51,7 +50,7 @@ export function SubCategoryManagerModal({ isOpen, onClose, initialCategory }: Su
   );
   const [search, setSearch] = useState('');
   const [newName, setNewName] = useState('');
-  const [newFictionalSection, setNewFictionalSection] = useState<FictionalSectionName>('Franchises / Universes');
+  const [newSection, setNewSection] = useState<string>('');
   const [editingName, setEditingName] = useState<string | null>(null);
   const [editValue, setEditValue] = useState('');
   const [deletingName, setDeletingName] = useState<string | null>(null);
@@ -97,6 +96,9 @@ export function SubCategoryManagerModal({ isOpen, onClose, initialCategory }: Su
   // getSubCategories is stable per render via flags/customSubs closure, so calling
   // it directly here keeps the list live without extra state.
   const liveSubs = getSubCategories(selectedCategory);
+  const sectionOptions = getSections(selectedCategory);
+  const hasSections = sectionOptions.length > 0;
+  const effectiveNewSection = sectionOptions.includes(newSection) ? newSection : (sectionOptions[0] || '');
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -128,19 +130,16 @@ export function SubCategoryManagerModal({ isOpen, onClose, initialCategory }: Su
   };
 
   const handleAdd = () => {
-    const res = addSubCategory(
-      selectedCategory,
-      newName,
-      selectedCategory === 'Fictional' ? newFictionalSection : undefined
-    );
+    const chosenSection = hasSections ? effectiveNewSection : undefined;
+    const res = addSubCategory(selectedCategory, newName, chosenSection);
     if (!res.success) {
       setError(res.error || 'Failed to add.');
       return;
     }
     setNewName('');
     flashNotice(
-      selectedCategory === 'Fictional'
-        ? `"${newName.trim()}" added to Fictional (${newFictionalSection}).`
+      chosenSection
+        ? `"${newName.trim()}" added to ${selectedCategory} (${chosenSection}).`
         : `"${newName.trim()}" added to ${selectedCategory}.`
     );
   };
@@ -294,14 +293,14 @@ export function SubCategoryManagerModal({ isOpen, onClose, initialCategory }: Su
                 placeholder={`e.g. New ${subLabel.toLowerCase()} name`}
                 className="flex-1 px-3 py-2 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-xl focus:ring-2 focus:ring-indigo-500 outline-none text-zinc-900 dark:text-white text-sm"
               />
-              {selectedCategory === 'Fictional' && (
+              {hasSections && (
                 <select
-                  value={newFictionalSection}
-                  onChange={e => setNewFictionalSection(e.target.value as FictionalSectionName)}
-                  title="Choose which Fictional section this entry belongs in"
+                  value={effectiveNewSection}
+                  onChange={e => setNewSection(e.target.value)}
+                  title="Choose which section this entry belongs in"
                   className="px-3 py-2 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-xl focus:ring-2 focus:ring-indigo-500 outline-none text-zinc-900 dark:text-white text-sm"
                 >
-                  {FICTIONAL_SECTION_NAMES.map(s => (
+                  {sectionOptions.map(s => (
                     <option key={s} value={s}>{s}</option>
                   ))}
                 </select>
@@ -384,27 +383,28 @@ export function SubCategoryManagerModal({ isOpen, onClose, initialCategory }: Su
                               {count === 0 && ' • empty'}
                             </div>
                           </div>
-                          {selectedCategory === 'Fictional' && (() => {
-                            const currentSec = getFictionalSection(name);
+                          {hasSections && (() => {
+                            const currentSec = getSubCategorySection(selectedCategory, name);
+                            const inOptions = Boolean(currentSec && sectionOptions.includes(currentSec));
                             return (
                               <select
-                                value={currentSec || ''}
+                                value={inOptions ? (currentSec as string) : ''}
                                 onChange={e => {
-                                  const val = e.target.value as FictionalSectionName;
-                                  if (val === 'Franchises / Universes' || val === 'Media') {
-                                    setFictionalSubCategorySection(name, val);
+                                  const val = e.target.value;
+                                  if (val) {
+                                    setSubCategorySection(selectedCategory, name, val);
                                     flashNotice(`Moved "${name}" to ${val}.`);
                                   }
                                 }}
-                                title="Assign Fictional section"
+                                title="Assign section"
                                 className={`px-2 py-1 rounded-lg border text-[11px] font-medium outline-none focus:ring-2 focus:ring-indigo-500 shrink-0 ${
-                                  currentSec
+                                  inOptions
                                     ? 'bg-zinc-50 dark:bg-zinc-900 border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300'
                                     : 'bg-amber-50 dark:bg-amber-900/30 border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300'
                                 }`}
                               >
-                                {!currentSec && <option value="" disabled>Other (assign…)</option>}
-                                {FICTIONAL_SECTION_NAMES.map(s => (
+                                {!inOptions && <option value="" disabled>Other (assign…)</option>}
+                                {sectionOptions.map(s => (
                                   <option key={s} value={s}>{s}</option>
                                 ))}
                               </select>
