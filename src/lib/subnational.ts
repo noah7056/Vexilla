@@ -331,25 +331,19 @@ export function getParentTree(
       });
 
       const memo = new Map<string, number>();
-      // Manual phantom placements valid for this country: phantom → real
-      // grandparent flag. Rejected when the target isn't a real region or the
-      // target's ancestry loops back through the phantom (would cycle).
-      const placedUnder = new Map<string, string>();
-      childrenOf.forEach((_kids, parentName) => {
-        if (nameToFlags.has(parentName)) return; // real, not phantom
-        const target = getPhantomPlacement(country, parentName, links);
-        if (!target || !nameToFlags.has(target) || target === parentName) return;
-        // Walk the target's ancestry (real parents + other placements);
-        // invalid if it passes back through this phantom.
-        const want = normalizeParentName(parentName);
+      // Manual phantom placements valid for this country: phantom → target
+      // (real flag, existing ghost subdivision, or newly created ghost
+      // subdivision). Rejected only when the target loops back through the
+      // phantom (would cycle).
+      const canPlaceUnder = (phantomName: string, target: string): boolean => {
+        if (!target || target === phantomName) return false;
+        const want = normalizeParentName(phantomName);
         const seenUp = new Set<string>();
         let cur: string | undefined = target;
-        let ok = true;
-        for (let d = 0; d < 6 && cur; d++) {
+        for (let d = 0; d < 8 && cur; d++) {
           const ck = normalizeParentName(cur);
           if (ck === want || seenUp.has(ck)) {
-            ok = false;
-            break;
+            return false;
           }
           seenUp.add(ck);
           const real = nameToFlags.get(cur);
@@ -359,8 +353,33 @@ export function getParentTree(
             cur = getPhantomPlacement(country, cur, links) || undefined;
           }
         }
-        if (ok) placedUnder.set(parentName, target);
+        return true;
+      };
+
+      const placedUnder = new Map<string, string>();
+      // Pass 1: active phantoms referenced directly by flags.
+      childrenOf.forEach((_kids, parentName) => {
+        if (nameToFlags.has(parentName)) return; // real, not phantom
+        const target = getPhantomPlacement(country, parentName, links);
+        if (target && canPlaceUnder(parentName, target)) {
+          placedUnder.set(parentName, target);
+        }
       });
+      // Pass 2: propagate through ghost-under-ghost chains without
+      // resurrecting orphaned entries in `links`.
+      for (let depth = 0; depth < 6; depth++) {
+        let added = false;
+        const targets = Array.from(new Set(placedUnder.values()));
+        for (const t of targets) {
+          if (nameToFlags.has(t) || placedUnder.has(t)) continue;
+          const nextTarget = getPhantomPlacement(country, t, links);
+          if (nextTarget && canPlaceUnder(t, nextTarget)) {
+            placedUnder.set(t, nextTarget);
+            added = true;
+          }
+        }
+        if (!added) break;
+      }
 
       const totalUnder = (name: string, seen: Set<string>): number => {
         if (seen.has(name)) return 0;
@@ -430,6 +449,13 @@ export function getParentTree(
       childrenOf.forEach((_kids, parentName) => {
         if (!nameToFlags.has(parentName) && !placedUnder.has(parentName)) {
           rootNames.add(parentName); // unplaced phantom
+        }
+      });
+      // Include active ghost parent targets that have no direct flags yet
+      // (created by placing another ghost subdivision under them).
+      placedUnder.forEach((target) => {
+        if (!nameToFlags.has(target) && !placedUnder.has(target)) {
+          rootNames.add(target);
         }
       });
 
@@ -559,13 +585,15 @@ export interface ParentOptionsResult {
  */
 export function getParentOptionsDetailed(
   flags: Flag[],
-  scopeCountries: string[]
+  scopeCountries: string[],
+  links?: ParentLinks
 ): ParentOptionsResult {
   const scope = new Set(scopeCountries);
   const refCount = new Map<string, number>();
   let noneCount = 0;
   const noneByCountry = new Map<string, number>();
   const names = new Set<string>();
+  const linkTargets = new Set<string>();
   flags.forEach((f) => {
     if (!isSubnationalFlag(f)) return;
     const country = getSubnationalCountry(f);
@@ -581,7 +609,33 @@ export function getParentOptionsDetailed(
     const nm = (f.name || '').trim();
     if (nm) names.add(`${country}|||${nm}`);
   });
-  const keys = Array.from(new Set([...refCount.keys(), ...names])).sort((a, b) =>
+  // Propagate through active phantom placements so ghost parents created by
+  // placing another ghost subdivision under them also appear in search/lists.
+  if (links) {
+    const queue = Array.from(refCount.keys()).filter((k) => !names.has(k));
+    const seen = new Set<string>(queue);
+    for (let depth = 0; depth < 6 && queue.length > 0; depth++) {
+      const next: string[] = [];
+      for (const k of queue) {
+        const sep = k.indexOf('|||');
+        const country = k.slice(0, sep);
+        const phantom = k.slice(sep + 3);
+        const target = getPhantomPlacement(country, phantom, links);
+        if (!target) continue;
+        const tk = `${country}|||${target}`;
+        if (!names.has(tk)) {
+          linkTargets.add(tk);
+        }
+        if (!seen.has(tk) && !names.has(tk)) {
+          seen.add(tk);
+          next.push(tk);
+        }
+      }
+      queue.length = 0;
+      queue.push(...next);
+    }
+  }
+  const keys = Array.from(new Set([...refCount.keys(), ...names, ...linkTargets])).sort((a, b) =>
     a.localeCompare(b)
   );
   const opts: ParentOption[] = keys.map((k) => {

@@ -206,8 +206,8 @@ export function AdditionalFiltersBar({
     [flagsPool, parentScope]
   );
   const parentData = useMemo(
-    () => getParentOptionsDetailed(flagsPool, parentScope),
-    [flagsPool, parentScope]
+    () => getParentOptionsDetailed(flagsPool, parentScope, parentLinks),
+    [flagsPool, parentScope, parentLinks]
   );
   // Nested region → sub-region tree (states → counties, regions → provinces,
   // …). Counts are subtree totals so a chip reads as "flags selected by this".
@@ -714,22 +714,42 @@ export function AdditionalFiltersBar({
             oldName: string,
             phantom: boolean,
             currentParent: string,
-            nameDup: boolean
+            nameDup: boolean,
+            blockedParents: Set<string>
           ) => {
             const trimmed = editName.trim();
             if (!trimmed) {
               setEditError('Name cannot be empty.');
               return;
             }
+            const rawParent = editParent.trim();
+            const existingParentOpt = rawParent
+              ? parentData.opts.find(
+                  (o) =>
+                    o.country === country &&
+                    o.parent.toLowerCase() === rawParent.toLowerCase()
+                )
+              : undefined;
+            const resolvedParent = existingParentOpt ? existingParentOpt.parent : rawParent;
+            const parentLower = resolvedParent.toLowerCase();
+            if (
+              resolvedParent &&
+              (parentLower === trimmed.toLowerCase() ||
+                parentLower === oldName.toLowerCase() ||
+                blockedParents.has(parentLower))
+            ) {
+              setEditError('Cannot place a subdivision inside itself or one of its children.');
+              return;
+            }
             const nameChanged = !nameDup && trimmed !== oldName;
-            const parentChanged = editParent !== (currentParent || '');
+            const parentChanged = resolvedParent !== (currentParent || '');
             if (!nameChanged && !parentChanged) {
               closeEditor();
               return;
             }
             const res = renameSubdivision(country, oldName, nameChanged ? trimmed : oldName, {
               renameFlag: !phantom,
-              newParent: parentChanged ? (editParent || null) : undefined,
+              newParent: parentChanged ? (resolvedParent || null) : undefined,
             });
             if (!res.success) {
               setEditError(res.error || 'Could not save changes.');
@@ -749,8 +769,8 @@ export function AdditionalFiltersBar({
                 next.delete(oldKey);
                 next.add(newKey);
               }
-              if (parentChanged && editParent) {
-                next.add(`${country}|||${editParent}`);
+              if (parentChanged && resolvedParent) {
+                next.add(`${country}|||${resolvedParent}`);
               }
               return next;
             });
@@ -764,12 +784,29 @@ export function AdditionalFiltersBar({
             directCount: number,
             currentParent: string,
             targets: string[],
-            nameDup: boolean
+            nameDup: boolean,
+            blockedParents: Set<string>
           ) => {
             const trimmed = editName.trim();
+            const rawParent = editParent.trim();
+            const existingParentOpt = rawParent
+              ? parentData.opts.find(
+                  (o) =>
+                    o.country === country &&
+                    o.parent.toLowerCase() === rawParent.toLowerCase()
+                )
+              : undefined;
+            const resolvedParent = existingParentOpt ? existingParentOpt.parent : rawParent;
+            const parentCycle =
+              resolvedParent.length > 0 &&
+              (resolvedParent.toLowerCase() === trimmed.toLowerCase() ||
+                resolvedParent.toLowerCase() === name.toLowerCase() ||
+                blockedParents.has(resolvedParent.toLowerCase()));
             const isRenaming = !nameDup && trimmed.length > 0 && trimmed !== name;
-            const isMoving = editParent !== (currentParent || '');
-            const canSave = !nameDup ? (trimmed.length > 0 && (isRenaming || isMoving)) : false;
+            const isMoving = resolvedParent !== (currentParent || '');
+            const canSave = !nameDup
+              ? trimmed.length > 0 && !parentCycle && (isRenaming || isMoving)
+              : false;
             const matchesExisting =
               isRenaming &&
               parentData.opts.some(
@@ -778,6 +815,14 @@ export function AdditionalFiltersBar({
                   o.parent.toLowerCase() === trimmed.toLowerCase() &&
                   o.parent !== name
               );
+            const creatingGhostParent =
+              resolvedParent.length > 0 && !parentCycle && !existingParentOpt;
+            const targetingGhostParent =
+              resolvedParent.length > 0 &&
+              !parentCycle &&
+              Boolean(existingParentOpt?.phantom) &&
+              isMoving;
+            const datalistId = `vexilla-parent-targets-${country.replace(/[^a-zA-Z0-9_-]/g, '_')}-${name.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
             return (
               <div
                 onClick={(e) => e.stopPropagation()}
@@ -823,7 +868,7 @@ export function AdditionalFiltersBar({
                         onKeyDown={(e) => {
                           if (e.key === 'Enter') {
                             e.preventDefault();
-                            if (canSave) saveEdit(country, name, phantom, currentParent, nameDup);
+                            if (canSave) saveEdit(country, name, phantom, currentParent, nameDup, blockedParents);
                           } else if (e.key === 'Escape') {
                             e.preventDefault();
                             closeEditor();
@@ -840,22 +885,82 @@ export function AdditionalFiltersBar({
                     )}
 
                     <label className="flex flex-col gap-1">
-                      <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-                        {phantom ? 'Placed under' : 'Parent region'}
-                      </span>
-                      <select
-                        value={editParent}
-                        onChange={(e) => setEditParent(e.target.value)}
-                        className="w-full px-2 py-1.5 text-xs bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-lg outline-none focus:ring-2 focus:ring-indigo-500/40 text-zinc-900 dark:text-zinc-100 cursor-pointer"
-                      >
-                        <option value="">Top level</option>
-                        {targets.map((t) => (
-                          <option key={t} value={t}>
-                            {t}
-                          </option>
-                        ))}
-                      </select>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+                          {phantom ? 'Placed under' : 'Parent region'}
+                        </span>
+                        {editParent.trim().length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditParent('');
+                              if (editError) setEditError(null);
+                            }}
+                            className="text-[10px] font-medium text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                          >
+                            Set top level
+                          </button>
+                        )}
+                      </div>
+                      <div className="relative">
+                        <input
+                          type="text"
+                          list={datalistId}
+                          value={editParent}
+                          placeholder="Top level (pick or type a new name)"
+                          onChange={(e) => {
+                            setEditParent(e.target.value);
+                            if (editError) setEditError(null);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              if (canSave) saveEdit(country, name, phantom, currentParent, nameDup, blockedParents);
+                            } else if (e.key === 'Escape') {
+                              e.preventDefault();
+                              closeEditor();
+                            }
+                          }}
+                          className="w-full px-2.5 py-1.5 pr-7 text-xs bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-lg outline-none focus:ring-2 focus:ring-indigo-500/40 text-zinc-900 dark:text-zinc-100 placeholder-zinc-400"
+                        />
+                        {editParent.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditParent('');
+                              if (editError) setEditError(null);
+                            }}
+                            title="Clear (top level)"
+                            className="p-0.5 rounded text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 absolute right-1.5 top-1/2 -translate-y-1/2 cursor-pointer"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        )}
+                        <datalist id={datalistId}>
+                          {targets.map((t) => (
+                            <option key={t} value={t} />
+                          ))}
+                        </datalist>
+                      </div>
                     </label>
+
+                    {parentCycle && (
+                      <div className="text-[10px] text-red-600 dark:text-red-400 font-medium">
+                        Cannot place a subdivision inside itself or one of its children.
+                      </div>
+                    )}
+
+                    {creatingGhostParent && (
+                      <div className="text-[10px] text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-500/10 border border-indigo-200 dark:border-indigo-500/30 rounded-lg px-2 py-1">
+                        Creates a new <span className="font-semibold">ghost</span> subdivision &ldquo;{resolvedParent}&rdquo; and places &ldquo;{trimmed || name}&rdquo; under it.
+                      </div>
+                    )}
+
+                    {targetingGhostParent && (
+                      <div className="text-[10px] text-zinc-600 dark:text-zinc-300 bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-lg px-2 py-1">
+                        Existing <span className="font-semibold">ghost</span> subdivision — &ldquo;{trimmed || name}&rdquo; will be placed under &ldquo;{resolvedParent}&rdquo;.
+                      </div>
+                    )}
 
                     {editError && (
                       <div className="text-[10px] text-red-600 dark:text-red-400 font-medium">
@@ -874,7 +979,7 @@ export function AdditionalFiltersBar({
                       <button
                         type="button"
                         disabled={!canSave}
-                        onClick={() => saveEdit(country, name, phantom, currentParent, nameDup)}
+                        onClick={() => saveEdit(country, name, phantom, currentParent, nameDup, blockedParents)}
                         className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors ${
                           canSave
                             ? 'bg-indigo-600 text-white hover:bg-indigo-700 cursor-pointer shadow-xs'
@@ -904,11 +1009,14 @@ export function AdditionalFiltersBar({
               : '';
             const nameDup = !node.phantom && (realNameCounts.get(key) || 0) > 1;
             const isEditing = editFor === key;
-            // Targets: real regions, minus self and own subtree (cycle guard).
+            // Targets: all subdivisions in the country (real + ghost), minus
+            // self and own subtree (cycle guard).
             const descNames = new Set<string>();
+            const descNamesLower = new Set<string>();
             const collectDesc = (n: ParentTreeNode): void => {
               n.children.forEach((c) => {
                 descNames.add(c.name);
+                descNamesLower.add(c.name.toLowerCase());
                 collectDesc(c);
               });
             };
@@ -965,7 +1073,8 @@ export function AdditionalFiltersBar({
                     node.directCount,
                     current,
                     targets,
-                    nameDup
+                    nameDup,
+                    descNamesLower
                   )}
                 {hasKids && isExpanded && (
                   <div className="ml-3 pl-2.5 border-l-2 border-zinc-100 dark:border-zinc-700/60 flex flex-col gap-1.5">
@@ -976,16 +1085,13 @@ export function AdditionalFiltersBar({
             );
           };
 
-          // All real regions in a country group, for the phantom assign picker.
-          const collectPlaceTargets = (roots: ParentTreeNode[]): string[] => {
+          // All subdivisions in a country (real flags, including mid-level ones
+          // without children yet, plus existing ghost subdivisions).
+          const collectPlaceTargets = (country: string): string[] => {
             const out = new Set<string>();
-            const walk = (nodes: ParentTreeNode[]) => {
-              nodes.forEach((n) => {
-                if (!n.phantom) out.add(n.name);
-                walk(n.children);
-              });
-            };
-            walk(roots);
+            parentData.opts.forEach((o) => {
+              if (o.country === country && o.parent) out.add(o.parent);
+            });
             return Array.from(out).sort((a, b) => a.localeCompare(b));
           };
 
@@ -1091,8 +1197,7 @@ export function AdditionalFiltersBar({
                       )}
                       {parentSearching ? (
                         parentGroups.map(([country, opts]) => {
-                          const countryGroup = parentTree.find((g) => g.country === country);
-                          const placeTargets = countryGroup ? collectPlaceTargets(countryGroup.roots) : [];
+                          const placeTargets = collectPlaceTargets(country);
                           return (
                             <div key={country} className="flex flex-col gap-1.5">
                               <div className="text-[11px] font-bold uppercase tracking-wider text-zinc-400 border-b border-zinc-100 dark:border-zinc-700/60 pb-1">
@@ -1115,6 +1220,26 @@ export function AdditionalFiltersBar({
                                         return real ? getParentKey(real) : '';
                                       })();
                                   const targets = placeTargets.filter((t) => t !== o.parent);
+                                  const blockedParents = new Set<string>();
+                                  const findNode = (nodes: ParentTreeNode[]): ParentTreeNode | undefined => {
+                                    for (const n of nodes) {
+                                      if (n.country === o.country && n.name === o.parent) return n;
+                                      const found = findNode(n.children);
+                                      if (found) return found;
+                                    }
+                                    return undefined;
+                                  };
+                                  const countryGroup = parentTree.find((g) => g.country === country);
+                                  const matchingNode = countryGroup ? findNode(countryGroup.roots) : undefined;
+                                  if (matchingNode) {
+                                    const collectDescLower = (n: ParentTreeNode): void => {
+                                      n.children.forEach((c) => {
+                                        blockedParents.add(c.name.toLowerCase());
+                                        collectDescLower(c);
+                                      });
+                                    };
+                                    collectDescLower(matchingNode);
+                                  }
                                   return (
                                     <div key={key} className="flex flex-col gap-1.5">
                                       <div className="flex items-center gap-1">
@@ -1153,7 +1278,8 @@ export function AdditionalFiltersBar({
                                           o.count,
                                           current,
                                           targets,
-                                          nameDup
+                                          nameDup,
+                                          blockedParents
                                         )}
                                     </div>
                                   );
@@ -1164,7 +1290,7 @@ export function AdditionalFiltersBar({
                         })
                       ) : (
                         parentTree.map((group) => {
-                          const placeTargets = collectPlaceTargets(group.roots);
+                          const placeTargets = collectPlaceTargets(group.country);
                           return (
                             <div key={group.country} className="flex flex-col gap-1.5">
                               <div className="text-[11px] font-bold uppercase tracking-wider text-zinc-400 border-b border-zinc-100 dark:border-zinc-700/60 pb-1">
