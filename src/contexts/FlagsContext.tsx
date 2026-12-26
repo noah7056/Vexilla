@@ -6,6 +6,7 @@ import {
 } from '../data/flags';
 import { Flag, TrashItem, ALL_CATEGORIES, ALL_CONTINENTS } from '../types';
 import { CONCEPT_SECTIONS } from '../data/concepts';
+import { FICTIONAL_FRANCHISES, FICTIONAL_MEDIA_TYPES } from '../data/fictional';
 import { db, testFirestoreConnection, handleFirestoreError, OperationType } from '../lib/firebase';
 import { isSubnationalFlag, getSubnationalCountry, getParentKey, parentLinkKey } from '../lib/subnational';
 import { collection, doc, setDoc, deleteDoc, onSnapshot, getDocs } from 'firebase/firestore';
@@ -18,8 +19,10 @@ const SUBCATEGORIES_KEY = 'vexillo_custom_subcategories';
 const CUSTOM_CATEGORIES_KEY = 'vexillo_custom_categories';
 const CUSTOM_SECTIONS_KEY = 'vexillo_custom_sections';
 const PARENT_LINKS_KEY = 'vexillo_parent_links';
+const FICTIONAL_SECTION_MAP_KEY = 'vexillo_fictional_section_map';
 
 export const FICTIONAL_SECTION_NAMES = ['Franchises / Universes', 'Media'] as const;
+export type FictionalSectionName = (typeof FICTIONAL_SECTION_NAMES)[number];
 
 // Categories whose flags store a sub-section in `flag.continent`.
 export const CATEGORIES_WITH_SECTIONS = [
@@ -62,9 +65,12 @@ interface FlagsContextType {
   deletedFlagIds: string[];
   permanentlyDeletedIds: string[];
   customSubCategories: Record<string, string[]>;
+  fictionalSectionMap: Record<string, FictionalSectionName>;
+  getFictionalSection: (universe: string) => FictionalSectionName | null;
+  setFictionalSubCategorySection: (name: string, section: FictionalSectionName) => void;
   getSubCategories: (category: string) => string[];
   getSubCategoryFlagCount: (category: string, sub: string) => number;
-  addSubCategory: (category: string, name: string) => { success: boolean; error?: string };
+  addSubCategory: (category: string, name: string, fictionalSection?: FictionalSectionName) => { success: boolean; error?: string };
   renameSubCategory: (category: string, oldName: string, newName: string) => { success: boolean; error?: string; updatedCount?: number };
   deleteSubCategory: (category: string, name: string, action: { mode: DeleteSubCategoryMode; moveTo?: string }) => { success: boolean; error?: string; affectedCount?: number };
   customCategories: string[];
@@ -252,6 +258,26 @@ export function FlagsProvider({ children }: { children: React.ReactNode }) {
     }
   });
 
+  const [fictionalSectionMap, setFictionalSectionMap] = useState<Record<string, FictionalSectionName>>(() => {
+    try {
+      const saved = localStorage.getItem(FICTIONAL_SECTION_MAP_KEY);
+      if (!saved) return {};
+      const parsed = JSON.parse(saved);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const cleaned: Record<string, FictionalSectionName> = {};
+        Object.entries(parsed).forEach(([k, v]) => {
+          if (typeof k === 'string' && (v === 'Franchises / Universes' || v === 'Media') && k.trim()) {
+            cleaned[k.trim()] = v;
+          }
+        });
+        return cleaned;
+      }
+      return {};
+    } catch {
+      return {};
+    }
+  });
+
   // Test connection on boot
   useEffect(() => {
     testFirestoreConnection();
@@ -406,11 +432,17 @@ export function FlagsProvider({ children }: { children: React.ReactNode }) {
         subsCol,
         (snapshot) => {
           if (snapshot.empty) return;
+          const incomingSectionMap: Record<string, FictionalSectionName> = {};
+          let hasSectionMap = false;
           setCustomSubCategories((prev) => {
             const merged: Record<string, string[]> = { ...prev };
             let changed = false;
             snapshot.forEach((docSnap) => {
-              const data = docSnap.data() as { category?: string; values?: string[] };
+              const data = docSnap.data() as {
+                category?: string;
+                values?: string[];
+                sectionMap?: Record<string, string>;
+              };
               const cat = data.category || docSnap.id;
               const vals = Array.isArray(data.values)
                 ? data.values.filter(v => typeof v === 'string').map(v => v.trim()).filter(Boolean)
@@ -420,6 +452,15 @@ export function FlagsProvider({ children }: { children: React.ReactNode }) {
               const nextArr = Array.from(nextSet);
               if (nextArr.length !== (merged[cat] || []).length) changed = true;
               merged[cat] = nextArr;
+
+              if (cat === 'Fictional' && data.sectionMap && typeof data.sectionMap === 'object' && !Array.isArray(data.sectionMap)) {
+                Object.entries(data.sectionMap).forEach(([k, v]) => {
+                  if (typeof k === 'string' && k.trim() && (v === 'Franchises / Universes' || v === 'Media')) {
+                    incomingSectionMap[k.trim()] = v;
+                    hasSectionMap = true;
+                  }
+                });
+              }
             });
             if (!changed) return prev;
             try {
@@ -427,6 +468,22 @@ export function FlagsProvider({ children }: { children: React.ReactNode }) {
             } catch {}
             return merged;
           });
+          if (hasSectionMap) {
+            setFictionalSectionMap((prev) => {
+              const merged = { ...prev, ...incomingSectionMap };
+              const prevKeys = Object.keys(prev);
+              if (
+                Object.keys(merged).length === prevKeys.length &&
+                prevKeys.every((k) => merged[k] === prev[k])
+              ) {
+                return prev;
+              }
+              try {
+                localStorage.setItem(FICTIONAL_SECTION_MAP_KEY, JSON.stringify(merged));
+              } catch {}
+              return merged;
+            });
+          }
         },
         (error) => {
           console.warn('Firestore custom_subcategories snapshot error:', error);
@@ -573,10 +630,21 @@ export function FlagsProvider({ children }: { children: React.ReactNode }) {
 
     // Push local custom sub-categories to Firestore
     Object.entries(customSubCategories).forEach(([cat, values]) => {
-      setDoc(doc(db, 'custom_subcategories', cat), { category: cat, values }).catch((err) =>
+      const payload =
+        cat === 'Fictional' && Object.keys(fictionalSectionMap).length > 0
+          ? { category: cat, values, sectionMap: fictionalSectionMap }
+          : { category: cat, values };
+      setDoc(doc(db, 'custom_subcategories', cat), payload, { merge: true }).catch((err) =>
         console.warn('Failed to sync sub-category to Firestore:', cat, err)
       );
     });
+    if (!customSubCategories['Fictional'] && Object.keys(fictionalSectionMap).length > 0) {
+      setDoc(
+        doc(db, 'custom_subcategories', 'Fictional'),
+        { category: 'Fictional', sectionMap: fictionalSectionMap },
+        { merge: true }
+      ).catch((err) => console.warn('Failed to sync fictional section map to Firestore:', err));
+    }
 
     // Push local custom categories to Firestore (single doc)
     if (customCategories.length > 0) {
@@ -844,13 +912,41 @@ export function FlagsProvider({ children }: { children: React.ReactNode }) {
   }, [effectiveBuiltInFlags, customFlags, trash, permanentlyDeletedIds]);
 
   // ---- Sub-category management (stored in flag.country per parent category) ----
+  const saveFictionalSectionMap = (next: Record<string, FictionalSectionName>) => {
+    setFictionalSectionMap(next);
+    try {
+      localStorage.setItem(FICTIONAL_SECTION_MAP_KEY, JSON.stringify(next));
+    } catch {}
+    setDoc(
+      doc(db, 'custom_subcategories', 'Fictional'),
+      { category: 'Fictional', sectionMap: next },
+      { merge: true }
+    ).catch(() => {});
+  };
+
+  const getFictionalSection = (universe: string): FictionalSectionName | null => {
+    const key = universe.trim();
+    if (!key) return null;
+    if (fictionalSectionMap[key]) return fictionalSectionMap[key];
+    if (FICTIONAL_MEDIA_TYPES.includes(key)) return 'Media';
+    if (FICTIONAL_FRANCHISES.includes(key)) return 'Franchises / Universes';
+    return null;
+  };
+
+  const setFictionalSubCategorySection = (name: string, section: FictionalSectionName) => {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    if (fictionalSectionMap[trimmed] === section) return;
+    saveFictionalSectionMap({ ...fictionalSectionMap, [trimmed]: section });
+  };
+
   const saveSubCategories = (next: Record<string, string[]>) => {
     setCustomSubCategories(next);
     try {
       localStorage.setItem(SUBCATEGORIES_KEY, JSON.stringify(next));
     } catch {}
     Object.entries(next).forEach(([cat, values]) => {
-      setDoc(doc(db, 'custom_subcategories', cat), { category: cat, values }).catch(() => {});
+      setDoc(doc(db, 'custom_subcategories', cat), { category: cat, values }, { merge: true }).catch(() => {});
     });
   };
 
@@ -876,7 +972,11 @@ export function FlagsProvider({ children }: { children: React.ReactNode }) {
 
   const normalizeName = (s: string) => s.trim();
 
-  const addSubCategory = (category: string, name: string): { success: boolean; error?: string } => {
+  const addSubCategory = (
+    category: string,
+    name: string,
+    fictionalSection?: FictionalSectionName
+  ): { success: boolean; error?: string } => {
     const trimmed = normalizeName(name);
     if (!trimmed) return { success: false, error: 'Name is required.' };
     const existing = getSubCategories(category);
@@ -888,6 +988,9 @@ export function FlagsProvider({ children }: { children: React.ReactNode }) {
       [category]: [...(customSubCategories[category] || []), trimmed],
     };
     saveSubCategories(next);
+    if (category === 'Fictional' && fictionalSection) {
+      saveFictionalSectionMap({ ...fictionalSectionMap, [trimmed]: fictionalSection });
+    }
     return { success: true };
   };
 
@@ -932,6 +1035,16 @@ export function FlagsProvider({ children }: { children: React.ReactNode }) {
     }
     if (next[category] !== customSubCategories[category]) {
       saveSubCategories(next);
+    }
+
+    if (category === 'Fictional') {
+      const prevSection = getFictionalSection(from);
+      if (prevSection) {
+        const nextMap = { ...fictionalSectionMap };
+        delete nextMap[from];
+        nextMap[to] = prevSection;
+        saveFictionalSectionMap(nextMap);
+      }
     }
 
     return { success: true, updatedCount: affected.length };
@@ -997,6 +1110,11 @@ export function FlagsProvider({ children }: { children: React.ReactNode }) {
     if (currentList.includes(target)) {
       const next = { ...customSubCategories, [category]: currentList.filter(v => v !== target) };
       saveSubCategories(next);
+    }
+    if (category === 'Fictional' && fictionalSectionMap[target]) {
+      const nextMap = { ...fictionalSectionMap };
+      delete nextMap[target];
+      saveFictionalSectionMap(nextMap);
     }
 
     return { success: true, affectedCount: affected.length };
@@ -1743,6 +1861,9 @@ export function FlagsProvider({ children }: { children: React.ReactNode }) {
         deletedFlagIds,
         permanentlyDeletedIds,
         customSubCategories,
+        fictionalSectionMap,
+        getFictionalSection,
+        setFictionalSubCategorySection,
         getSubCategories,
         getSubCategoryFlagCount,
         addSubCategory,

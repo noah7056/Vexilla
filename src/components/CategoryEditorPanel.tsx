@@ -13,7 +13,12 @@ import {
   LayoutGrid,
 } from 'lucide-react';
 import { motion } from 'motion/react';
-import { useFlags, CATEGORIES_WITH_SUBCATEGORIES } from '../contexts/FlagsContext';
+import {
+  useFlags,
+  CATEGORIES_WITH_SUBCATEGORIES,
+  FICTIONAL_SECTION_NAMES,
+  FictionalSectionName,
+} from '../contexts/FlagsContext';
 import { ALL_CATEGORIES } from '../types';
 
 const SUB_LABELS: Record<string, string> = {
@@ -55,6 +60,8 @@ export function CategoryEditorPanel() {
     addSubCategory,
     renameSubCategory,
     deleteSubCategory,
+    getFictionalSection,
+    setFictionalSubCategorySection,
     getSections,
     getSectionFlagCount,
     addSection,
@@ -78,6 +85,7 @@ export function CategoryEditorPanel() {
   const [subParent, setSubParent] = useState<string>(CATEGORIES_WITH_SUBCATEGORIES[0] as string);
   const [subSearch, setSubSearch] = useState('');
   const [newSub, setNewSub] = useState('');
+  const [newSubFictionalSection, setNewSubFictionalSection] = useState<FictionalSectionName>('Franchises / Universes');
   const [editingSub, setEditingSub] = useState<string | null>(null);
   const [editSubValue, setEditSubValue] = useState('');
   const [deletingSub, setDeletingSub] = useState<string | null>(null);
@@ -166,10 +174,18 @@ export function CategoryEditorPanel() {
   const subMoveTargets = deletingSub ? liveSubs.filter(s => s !== deletingSub) : liveSubs;
 
   const handleAddSub = () => {
-    const res = addSubCategory(subParent, newSub);
+    const res = addSubCategory(
+      subParent,
+      newSub,
+      subParent === 'Fictional' ? newSubFictionalSection : undefined
+    );
     if (!res.success) { flashError(res.error || 'Failed to add.'); return; }
     setNewSub('');
-    flashNotice(`"${newSub.trim()}" added to ${subParent}.`);
+    flashNotice(
+      subParent === 'Fictional'
+        ? `"${newSub.trim()}" added to Fictional (${newSubFictionalSection}).`
+        : `"${newSub.trim()}" added to ${subParent}.`
+    );
   };
 
   const confirmRenameSub = () => {
@@ -410,7 +426,7 @@ export function CategoryEditorPanel() {
           </div>
         </div>
 
-        <div className="flex gap-2">
+        <div className="flex flex-col sm:flex-row gap-2">
           <input
             type="text"
             value={newSub}
@@ -419,11 +435,23 @@ export function CategoryEditorPanel() {
             placeholder={`New ${subLabel.toLowerCase()} name`}
             className="flex-1 min-w-0 px-3 py-2 bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl focus:ring-2 focus:ring-indigo-500 outline-none text-zinc-900 dark:text-white text-sm"
           />
+          {subParent === 'Fictional' && (
+            <select
+              value={newSubFictionalSection}
+              onChange={e => setNewSubFictionalSection(e.target.value as FictionalSectionName)}
+              title="Choose which Fictional section this entry belongs in"
+              className="px-3 py-2 bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl focus:ring-2 focus:ring-indigo-500 outline-none text-zinc-900 dark:text-white text-sm"
+            >
+              {FICTIONAL_SECTION_NAMES.map(s => (
+                <option key={s} value={s}>{s}</option>
+              ))}
+            </select>
+          )}
           <button
             type="button"
             onClick={handleAddSub}
             disabled={!newSub.trim()}
-            className="px-3 py-2 rounded-xl text-sm font-semibold bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white flex items-center gap-1"
+            className="px-3 py-2 rounded-xl text-sm font-semibold bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white flex items-center justify-center gap-1"
           >
             <Plus className="w-4 h-4" /> Add
           </button>
@@ -464,6 +492,32 @@ export function CategoryEditorPanel() {
                       <div className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 truncate" title={name}>{name}</div>
                       <div className="text-[11px] text-zinc-500 dark:text-zinc-400">{count} flag{count === 1 ? '' : 's'}{count === 0 && ' • empty'}</div>
                     </div>
+                    {subParent === 'Fictional' && (() => {
+                      const currentSec = getFictionalSection(name);
+                      return (
+                        <select
+                          value={currentSec || ''}
+                          onChange={e => {
+                            const val = e.target.value as FictionalSectionName;
+                            if (val === 'Franchises / Universes' || val === 'Media') {
+                              setFictionalSubCategorySection(name, val);
+                              flashNotice(`Moved "${name}" to ${val}.`);
+                            }
+                          }}
+                          title="Assign Fictional section"
+                          className={`px-2 py-1 rounded-lg border text-[11px] font-medium outline-none focus:ring-2 focus:ring-indigo-500 shrink-0 ${
+                            currentSec
+                              ? 'bg-zinc-50 dark:bg-zinc-900 border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300'
+                              : 'bg-amber-50 dark:bg-amber-900/30 border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300'
+                          }`}
+                        >
+                          {!currentSec && <option value="" disabled>Other (assign…)</option>}
+                          {FICTIONAL_SECTION_NAMES.map(s => (
+                            <option key={s} value={s}>{s}</option>
+                          ))}
+                        </select>
+                      );
+                    })()}
                     <button type="button" onClick={() => { setEditingSub(name); setEditSubValue(name); setError(''); setNotice(''); }} className="p-2 rounded-xl text-zinc-500 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-900/30 dark:text-zinc-400" title={`Rename "${name}"`}>
                       <Pencil className="w-4 h-4" />
                     </button>

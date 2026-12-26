@@ -8,7 +8,6 @@ import { useFlags } from '../contexts/FlagsContext';
 import { FlagImage } from './FlagImage';
 import { StatusBadge } from './StatusBadge';
 import { CategoryEditorPanel } from './CategoryEditorPanel';
-import { FICTIONAL_MEDIA_TYPES } from '../data/fictional';
 import { CONCEPT_SECTIONS } from '../data/concepts';
 
 // Lazy so Leaflet stays in the map chunk and out of the initial bundle.
@@ -67,10 +66,6 @@ const CATEGORIES_WITH_SECTION: Category[] = [
   'Fictional',
   'Concepts',
 ];
-
-function getFictionalSectionForUniverse(universe: string): Exclude<FictionalSection, ''> {
-  return (FICTIONAL_MEDIA_TYPES as string[]).includes(universe) ? 'Media' : 'Franchises / Universes';
-}
 
 const CONCEPT_SECTION_LIST = CONCEPT_SECTIONS as unknown as string[];
 
@@ -133,6 +128,9 @@ export function FlagEditorModal({ flagToEdit, onClose, initialTab = 'flag' }: Fl
     isModifiedBuiltIn,
     getSubCategories,
     getCategories,
+    addSubCategory,
+    getFictionalSection,
+    setFictionalSubCategorySection,
   } = useFlags();
 
   const [activeTab, setActiveTab] = useState<EditorTab>(initialTab);
@@ -178,7 +176,7 @@ export function FlagEditorModal({ flagToEdit, onClose, initialTab = 'flag' }: Fl
 
   const [fictionalSection, setFictionalSection] = useState<FictionalSection>(() => {
     if (liveFlag?.category === 'Fictional' && liveFlag.country) {
-      return getFictionalSectionForUniverse(liveFlag.country);
+      return getFictionalSection(liveFlag.country) || '';
     }
     return '';
   });
@@ -301,7 +299,13 @@ export function FlagEditorModal({ flagToEdit, onClose, initialTab = 'flag' }: Fl
     if (trimmed) {
       setCountry(trimmed);
       if (category === 'Fictional') {
-        setFictionalSection(getFictionalSectionForUniverse(trimmed));
+        const targetSection: Exclude<FictionalSection, ''> = fictionalSection || 'Franchises / Universes';
+        setFictionalSection(targetSection);
+        if (allSubOptions.includes(trimmed)) {
+          setFictionalSubCategorySection(trimmed, targetSection);
+        } else {
+          addSubCategory('Fictional', trimmed, targetSection);
+        }
       }
       setAddingCustom(false);
       setCustomValue('');
@@ -326,16 +330,13 @@ export function FlagEditorModal({ flagToEdit, onClose, initialTab = 'flag' }: Fl
   // Concepts sub-sections likewise filter which sub-categories are shown.
   const subOptions = useMemo(() => {
     if (category === 'Fictional' && fictionalSection) {
-      if (fictionalSection === 'Media') {
-        return allSubOptions.filter(u => (FICTIONAL_MEDIA_TYPES as string[]).includes(u));
-      }
-      return allSubOptions.filter(u => !(FICTIONAL_MEDIA_TYPES as string[]).includes(u));
+      return allSubOptions.filter(u => getFictionalSection(u) === fictionalSection);
     }
     if (category === 'Concepts' && continent) {
       return allSubOptions.filter(u => getConceptSectionForSubcategory(u, FLAGS) === continent);
     }
     return allSubOptions;
-  }, [category, fictionalSection, continent, allSubOptions, FLAGS]);
+  }, [category, fictionalSection, continent, allSubOptions, FLAGS, getFictionalSection]);
 
   const allCategories = useMemo(() => {
     try {
@@ -690,11 +691,9 @@ export function FlagEditorModal({ flagToEdit, onClose, initialTab = 'flag' }: Fl
                         const next = e.target.value as FictionalSection;
                         setFictionalSection(next);
                         // Keep the sub-category consistent with the chosen section.
-                        if (next && country && getFictionalSectionForUniverse(country) !== next) {
+                        if (next && country && getFictionalSection(country) !== next && !addingCustom) {
                           setCountry('');
                         }
-                        setAddingCustom(false);
-                        setCustomValue('');
                       }}
                       className="w-full px-3 py-2 bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl focus:ring-2 focus:ring-indigo-500 outline-none text-zinc-900 dark:text-white text-sm"
                     >
@@ -752,30 +751,37 @@ export function FlagEditorModal({ flagToEdit, onClose, initialTab = 'flag' }: Fl
                   </label>
                   {hasSub ? (
                     addingCustom ? (
-                      <div className="flex gap-1.5">
-                        <input
-                          type="text"
-                          value={customValue}
-                          onChange={e => setCustomValue(e.target.value)}
-                          onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); confirmCustom(); } if (e.key === 'Escape') { setAddingCustom(false); setCustomValue(''); } }}
-                          autoFocus
-                          className="min-w-0 w-full flex-1 px-3 py-2 bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl focus:ring-2 focus:ring-indigo-500 outline-none text-zinc-900 dark:text-white text-sm"
-                          placeholder={`New ${subLabel.toLowerCase()} name`}
-                        />
-                        <button
-                          type="button"
-                          onClick={confirmCustom}
-                          className="w-9 shrink-0 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl transition-colors flex items-center justify-center"
-                        >
-                          <Check className="w-4 h-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => { setAddingCustom(false); setCustomValue(''); }}
-                          className="w-9 shrink-0 py-2 bg-zinc-200 dark:bg-zinc-700 hover:bg-zinc-300 dark:hover:bg-zinc-600 text-zinc-700 dark:text-zinc-300 rounded-xl transition-colors flex items-center justify-center"
-                        >
-                          <X className="w-4 h-4" />
-                        </button>
+                      <div className="space-y-1.5">
+                        <div className="flex gap-1.5">
+                          <input
+                            type="text"
+                            value={customValue}
+                            onChange={e => setCustomValue(e.target.value)}
+                            onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); confirmCustom(); } if (e.key === 'Escape') { setAddingCustom(false); setCustomValue(''); } }}
+                            autoFocus
+                            className="min-w-0 w-full flex-1 px-3 py-2 bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl focus:ring-2 focus:ring-indigo-500 outline-none text-zinc-900 dark:text-white text-sm"
+                            placeholder={`New ${subLabel.toLowerCase()} name`}
+                          />
+                          <button
+                            type="button"
+                            onClick={confirmCustom}
+                            className="w-9 shrink-0 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl transition-colors flex items-center justify-center"
+                          >
+                            <Check className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => { setAddingCustom(false); setCustomValue(''); }}
+                            className="w-9 shrink-0 py-2 bg-zinc-200 dark:bg-zinc-700 hover:bg-zinc-300 dark:hover:bg-zinc-600 text-zinc-700 dark:text-zinc-300 rounded-xl transition-colors flex items-center justify-center"
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
+                        </div>
+                        {category === 'Fictional' && (
+                          <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                            Will be placed in <strong>{fictionalSection || 'Franchises / Universes'}</strong> (change via the Section dropdown above).
+                          </p>
+                        )}
                       </div>
                     ) : (
                       <div className="flex gap-1.5">
@@ -785,7 +791,7 @@ export function FlagEditorModal({ flagToEdit, onClose, initialTab = 'flag' }: Fl
                             const next = e.target.value;
                             setCountry(next);
                             if (category === 'Fictional' && next) {
-                              setFictionalSection(getFictionalSectionForUniverse(next));
+                              setFictionalSection(getFictionalSection(next) || '');
                             }
                             if (category === 'Concepts' && next) {
                               const section = getConceptSectionForSubcategory(next, FLAGS);

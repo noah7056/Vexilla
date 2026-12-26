@@ -1,7 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { Layers, Settings, Search, X, Check } from 'lucide-react';
 import { useFlags } from '../contexts/FlagsContext';
-import { FICTIONAL_MEDIA_TYPES, FICTIONAL_FRANCHISES } from '../data/fictional';
 import { CONCEPT_SECTIONS } from '../data/concepts';
 import { Category, Flag } from '../types';
 
@@ -30,7 +29,7 @@ export function CategoryFilterChips({
   rightAction,
   flagsPool: initialFlagsPool,
 }: CategoryFilterChipsProps) {
-  const { flags: FLAGS, getCategories, customFlags, customSubCategories, effectiveBuiltInFlags } = useFlags();
+  const { flags: FLAGS, getCategories, customFlags, customSubCategories, effectiveBuiltInFlags, getFictionalSection } = useFlags();
   const flagsPool = initialFlagsPool || FLAGS;
   const allCats: string[] = useMemo(() => {
     try {
@@ -256,10 +255,10 @@ export function CategoryFilterChips({
                             opt.toLowerCase().includes(submenuSearch.toLowerCase())
                           );
 
-                          const franchises = searchFiltered.filter((opt: any) => FICTIONAL_FRANCHISES.includes(opt)).sort();
-                          const media = searchFiltered.filter((opt: any) => FICTIONAL_MEDIA_TYPES.includes(opt)).sort();
+                          const franchises = searchFiltered.filter((opt: any) => getFictionalSection(opt) === 'Franchises / Universes').sort();
+                          const media = searchFiltered.filter((opt: any) => getFictionalSection(opt) === 'Media').sort();
                           const others = searchFiltered
-                            .filter((opt: any) => !FICTIONAL_FRANCHISES.includes(opt) && !FICTIONAL_MEDIA_TYPES.includes(opt))
+                            .filter((opt: any) => getFictionalSection(opt) === null)
                             .sort();
 
                           if (searchFiltered.length === 0) {

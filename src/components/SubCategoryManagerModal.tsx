@@ -11,7 +11,12 @@ import {
   Search,
   MoveRight,
 } from 'lucide-react';
-import { useFlags, CATEGORIES_WITH_SUBCATEGORIES } from '../contexts/FlagsContext';
+import {
+  useFlags,
+  CATEGORIES_WITH_SUBCATEGORIES,
+  FICTIONAL_SECTION_NAMES,
+  FictionalSectionName,
+} from '../contexts/FlagsContext';
 
 interface SubCategoryManagerModalProps {
   isOpen: boolean;
@@ -37,6 +42,8 @@ export function SubCategoryManagerModal({ isOpen, onClose, initialCategory }: Su
     addSubCategory,
     renameSubCategory,
     deleteSubCategory,
+    getFictionalSection,
+    setFictionalSubCategorySection,
   } = useFlags();
 
   const [selectedCategory, setSelectedCategory] = useState<string>(
@@ -44,6 +51,7 @@ export function SubCategoryManagerModal({ isOpen, onClose, initialCategory }: Su
   );
   const [search, setSearch] = useState('');
   const [newName, setNewName] = useState('');
+  const [newFictionalSection, setNewFictionalSection] = useState<FictionalSectionName>('Franchises / Universes');
   const [editingName, setEditingName] = useState<string | null>(null);
   const [editValue, setEditValue] = useState('');
   const [deletingName, setDeletingName] = useState<string | null>(null);
@@ -120,13 +128,21 @@ export function SubCategoryManagerModal({ isOpen, onClose, initialCategory }: Su
   };
 
   const handleAdd = () => {
-    const res = addSubCategory(selectedCategory, newName);
+    const res = addSubCategory(
+      selectedCategory,
+      newName,
+      selectedCategory === 'Fictional' ? newFictionalSection : undefined
+    );
     if (!res.success) {
       setError(res.error || 'Failed to add.');
       return;
     }
     setNewName('');
-    flashNotice(`"${newName.trim()}" added to ${selectedCategory}.`);
+    flashNotice(
+      selectedCategory === 'Fictional'
+        ? `"${newName.trim()}" added to Fictional (${newFictionalSection}).`
+        : `"${newName.trim()}" added to ${selectedCategory}.`
+    );
   };
 
   const startEdit = (name: string) => {
@@ -269,7 +285,7 @@ export function SubCategoryManagerModal({ isOpen, onClose, initialCategory }: Su
             <label className="block text-xs font-bold uppercase tracking-wider text-zinc-400 dark:text-zinc-500 mb-2">
               Add new {subLabel.toLowerCase()}
             </label>
-            <div className="flex gap-2">
+            <div className="flex flex-col sm:flex-row gap-2">
               <input
                 type="text"
                 value={newName}
@@ -278,11 +294,23 @@ export function SubCategoryManagerModal({ isOpen, onClose, initialCategory }: Su
                 placeholder={`e.g. New ${subLabel.toLowerCase()} name`}
                 className="flex-1 px-3 py-2 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-xl focus:ring-2 focus:ring-indigo-500 outline-none text-zinc-900 dark:text-white text-sm"
               />
+              {selectedCategory === 'Fictional' && (
+                <select
+                  value={newFictionalSection}
+                  onChange={e => setNewFictionalSection(e.target.value as FictionalSectionName)}
+                  title="Choose which Fictional section this entry belongs in"
+                  className="px-3 py-2 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-xl focus:ring-2 focus:ring-indigo-500 outline-none text-zinc-900 dark:text-white text-sm"
+                >
+                  {FICTIONAL_SECTION_NAMES.map(s => (
+                    <option key={s} value={s}>{s}</option>
+                  ))}
+                </select>
+              )}
               <button
                 type="button"
                 onClick={handleAdd}
                 disabled={!newName.trim()}
-                className="px-4 py-2 rounded-xl text-sm font-semibold bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 disabled:cursor-not-allowed text-white flex items-center gap-1.5 transition-colors"
+                className="px-4 py-2 rounded-xl text-sm font-semibold bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 disabled:cursor-not-allowed text-white flex items-center justify-center gap-1.5 transition-colors"
               >
                 <Plus className="w-4 h-4" />
                 Add
@@ -356,6 +384,32 @@ export function SubCategoryManagerModal({ isOpen, onClose, initialCategory }: Su
                               {count === 0 && ' • empty'}
                             </div>
                           </div>
+                          {selectedCategory === 'Fictional' && (() => {
+                            const currentSec = getFictionalSection(name);
+                            return (
+                              <select
+                                value={currentSec || ''}
+                                onChange={e => {
+                                  const val = e.target.value as FictionalSectionName;
+                                  if (val === 'Franchises / Universes' || val === 'Media') {
+                                    setFictionalSubCategorySection(name, val);
+                                    flashNotice(`Moved "${name}" to ${val}.`);
+                                  }
+                                }}
+                                title="Assign Fictional section"
+                                className={`px-2 py-1 rounded-lg border text-[11px] font-medium outline-none focus:ring-2 focus:ring-indigo-500 shrink-0 ${
+                                  currentSec
+                                    ? 'bg-zinc-50 dark:bg-zinc-900 border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300'
+                                    : 'bg-amber-50 dark:bg-amber-900/30 border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300'
+                                }`}
+                              >
+                                {!currentSec && <option value="" disabled>Other (assign…)</option>}
+                                {FICTIONAL_SECTION_NAMES.map(s => (
+                                  <option key={s} value={s}>{s}</option>
+                                ))}
+                              </select>
+                            );
+                          })()}
                           <button
                             type="button"
                             onClick={() => startEdit(name)}
