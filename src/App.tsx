@@ -354,7 +354,7 @@ function AppInner() {
 
       {/* Main Content Area */}
       <main className="flex-1 overflow-hidden flex flex-col relative">
-        <div className="absolute inset-0 overflow-y-auto pb-20 sm:pb-0">
+        <div className="absolute inset-0 overflow-y-auto pb-[calc(5rem+env(safe-area-inset-bottom,0px))] sm:pb-0">
           {view === 'dictionary' && <FlagDictionary progress={progress} />}
           {view !== 'dictionary' && (
             <Suspense

@@ -1591,7 +1591,7 @@ export function Quiz({ onAnswer, progress }: QuizProps) {
     const progressPercent = Math.round(((currentQuestionIndex + 1) / totalQuestions) * 100);
 
     return (
-      <div className="flex flex-col items-center w-full max-w-3xl mx-auto py-5 px-4 h-full">
+      <div className="flex flex-col items-center w-full max-w-3xl mx-auto py-5 pb-24 sm:pb-6 px-4 min-h-full">
         {/* Top Control Bar */}
         <div className="w-full flex items-center justify-between gap-3 mb-4">
           <button
