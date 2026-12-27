@@ -284,7 +284,7 @@ export function Quiz({ onAnswer, progress }: QuizProps) {
 
       return true;
     });
-  }, [config.categories, config.continents, config.selectedSubOptions, config.adminTypes, config.parentRegions, config.statuses, config.tags, config.mode, config.mastery, progress, FLAGS, parentLinks]);
+  }, [config.categories, config.continents, config.selectedSubOptions, config.adminTypes, config.parentRegions, quizSubnationalActive, config.statuses, config.tags, config.mode, config.mastery, progress, FLAGS, parentLinks]);
 
   // Handle Preset configurations
   const applyPreset = (presetName: string) => {

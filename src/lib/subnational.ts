@@ -155,6 +155,49 @@ export function getPhantomPlacement(
   return t;
 }
 
+// Cached per-(allFlags, links) lookup index so hierarchical parent checks and
+// ancestor chain resolution run in O(depth) instead of scanning allFlags for
+// every flag (which was O(N^2 * depth) when filtering or grouping).
+interface SubnationalIndex {
+  byCountry: Map<string, Map<string, Flag[]>>;
+}
+
+const EMPTY_LINKS_KEY = {};
+const subnationalIndexCache = new WeakMap<Flag[], WeakMap<object, SubnationalIndex>>();
+
+function getSubnationalIndex(allFlags: Flag[], links?: ParentLinks): SubnationalIndex {
+  const linksKey = (links as object) || EMPTY_LINKS_KEY;
+  let byLinks = subnationalIndexCache.get(allFlags);
+  if (!byLinks) {
+    byLinks = new WeakMap<object, SubnationalIndex>();
+    subnationalIndexCache.set(allFlags, byLinks);
+  }
+  let index = byLinks.get(linksKey);
+  if (index) return index;
+
+  const byCountry = new Map<string, Map<string, Flag[]>>();
+  for (let i = 0; i < allFlags.length; i++) {
+    const f = allFlags[i];
+    if (!isSubnationalFlag(f)) continue;
+    const nm = (f.name || '').trim();
+    if (!nm) continue;
+    const country = getSubnationalCountry(f);
+    let byName = byCountry.get(country);
+    if (!byName) {
+      byName = new Map<string, Flag[]>();
+      byCountry.set(country, byName);
+    }
+    const k = normalizeParentName(nm);
+    let arr = byName.get(k);
+    if (arr) arr.push(f);
+    else byName.set(k, [f]);
+  }
+
+  index = { byCountry };
+  byLinks.set(linksKey, index);
+  return index;
+}
+
 /**
  * All ancestor parentRegion names of `flag`, nearest first, by walking
  * parentRegion → flag-with-that-name links within the same country.
@@ -167,31 +210,22 @@ export function getAncestorChain(
   allFlags: Flag[],
   links?: ParentLinks
 ): string[] {
+  let currentParent = getParentKey(flag);
+  if (!currentParent) return [];
   const chain: string[] = [];
   const seen = new Set<string>([normalizeParentName(flag.name)]);
-  let currentParent = getParentKey(flag);
   // Index candidate parents by normalized name, scoped to the flag's country
   // so e.g. "Harris County" in TX doesn't resolve to the GA namesake when
   // both exist. When same-country duplicates exist, any matching chain counts
   // (see matchesParentsHierarchical) — deterministic order keeps it stable.
   const country = getSubnationalCountry(flag);
-  const byName = new Map<string, Flag[]>();
-  for (const f of allFlags) {
-    if (!isSubnationalFlag(f)) continue;
-    if (getSubnationalCountry(f) !== country) continue;
-    const nm = (f.name || '').trim();
-    if (!nm) continue;
-    const k = normalizeParentName(nm);
-    const arr = byName.get(k);
-    if (arr) arr.push(f);
-    else byName.set(k, [f]);
-  }
+  const byName = getSubnationalIndex(allFlags, links).byCountry.get(country);
   for (let depth = 0; depth < 5 && currentParent; depth++) {
     const key = normalizeParentName(currentParent);
     if (!key || seen.has(key)) break;
     seen.add(key);
     chain.push(currentParent);
-    const candidates = byName.get(key);
+    const candidates = byName?.get(key);
     if (candidates && candidates.length > 0) {
       // Follow the first candidate for chain display; matching (below) checks all.
       currentParent = getParentKey(candidates[0]);
@@ -224,33 +258,32 @@ export function matchesParentsHierarchical(
   // Check every candidate chain (handles same-country duplicate names: a
   // city matches if ANY namesake county's ancestry hits the selection).
   const country = getSubnationalCountry(flag);
+  const byName = getSubnationalIndex(allFlags, links).byCountry.get(country);
   const selectedSet = new Set(selectedParents);
   const visited = new Set<string>([normalizeParentName(flag.name)]);
   const queue: string[] = [key];
   for (let depth = 0; depth < 5 && queue.length > 0; depth++) {
     const next: string[] = [];
-    for (const name of queue) {
+    for (let qi = 0; qi < queue.length; qi++) {
+      const name = queue[qi];
       if (selectedSet.has(name)) return true;
       const nkey = normalizeParentName(name);
       if (!nkey || visited.has(nkey)) continue;
       visited.add(nkey);
-      let foundReal = false;
-      for (const f of allFlags) {
-        if (!isSubnationalFlag(f)) continue;
-        if (getSubnationalCountry(f) !== country) continue;
-        if (normalizeParentName(f.name) !== nkey) continue;
-        foundReal = true;
-        const gp = getParentKey(f);
-        if (gp) next.push(gp);
-      }
-      if (!foundReal) {
+      const candidates = byName?.get(nkey);
+      if (candidates && candidates.length > 0) {
+        for (let ci = 0; ci < candidates.length; ci++) {
+          const gp = getParentKey(candidates[ci]);
+          if (gp) next.push(gp);
+        }
+      } else {
         // Phantom parent: continue through its manual placement, if assigned.
         const placed = getPhantomPlacement(country, name, links);
         if (placed) next.push(placed);
       }
     }
     queue.length = 0;
-    queue.push(...next);
+    for (let i = 0; i < next.length; i++) queue.push(next[i]);
   }
   return false;
 }
@@ -381,53 +414,68 @@ export function getParentTree(
         if (!added) break;
       }
 
+      // Reverse index of target -> placed phantoms so subtree totals and
+      // child lookups are O(1) instead of scanning placedUnder per node.
+      const phantomsByTarget = new Map<string, string[]>();
+      placedUnder.forEach((target, phantom) => {
+        const arr = phantomsByTarget.get(target);
+        if (arr) arr.push(phantom);
+        else phantomsByTarget.set(target, [phantom]);
+      });
+
       const totalUnder = (name: string, seen: Set<string>): number => {
         if (seen.has(name)) return 0;
         if (memo.has(name)) return memo.get(name)!;
         seen.add(name);
-        let n = (childrenOf.get(name) || []).length;
-        (childrenOf.get(name) || []).forEach((child) => {
-          const cn = (child.name || '').trim();
-          if (cn) n += totalUnder(cn, seen);
-        });
+        const directKids = childrenOf.get(name);
+        let n = directKids ? directKids.length : 0;
+        if (directKids) {
+          for (let i = 0; i < directKids.length; i++) {
+            const cn = (directKids[i].name || '').trim();
+            if (cn) n += totalUnder(cn, seen);
+          }
+        }
         // Subtrees of phantoms manually placed under this node.
-        placedUnder.forEach((target, phantom) => {
-          if (target === name) n += totalUnder(phantom, seen);
-        });
+        const placedKids = phantomsByTarget.get(name);
+        if (placedKids) {
+          for (let i = 0; i < placedKids.length; i++) {
+            n += totalUnder(placedKids[i], seen);
+          }
+        }
         seen.delete(name);
         memo.set(name, n);
         return n;
       };
 
       const buildNode = (name: string, seen: Set<string>): ParentTreeNode => {
-        const kids = new Map<string, Flag[]>();
-        (childrenOf.get(name) || []).forEach((child) => {
-          const cn = (child.name || '').trim();
-          if (!cn) return;
-          // Only nest real sub-regions (flags that are themselves parents);
-          // leaf cities stay counted, not nested, to keep the tree 2 deep.
-          if (childrenOf.has(cn) && !seen.has(cn)) {
-            const arr = kids.get(cn);
-            if (arr) arr.push(child);
-            else kids.set(cn, [child]);
+        const childNameSet = new Set<string>();
+        const directKids = childrenOf.get(name);
+        if (directKids) {
+          for (let i = 0; i < directKids.length; i++) {
+            const cn = (directKids[i].name || '').trim();
+            if (!cn) continue;
+            // Only nest real sub-regions (flags that are themselves parents);
+            // leaf cities stay counted, not nested, to keep the tree 2 deep.
+            if (childrenOf.has(cn) && !seen.has(cn)) {
+              childNameSet.add(cn);
+            }
           }
-        });
-        const childNames = Array.from(kids.keys()).sort((a, b) =>
-          a.localeCompare(b)
-        );
+        }
         // Manually placed phantoms nest under their assigned grandparent.
-        placedUnder.forEach((target, phantom) => {
-          if (target === name && !seen.has(phantom) && !childNames.includes(phantom)) {
-            childNames.push(phantom);
+        const placedKids = phantomsByTarget.get(name);
+        if (placedKids) {
+          for (let i = 0; i < placedKids.length; i++) {
+            const phantom = placedKids[i];
+            if (!seen.has(phantom)) childNameSet.add(phantom);
           }
-        });
-        childNames.sort((a, b) => a.localeCompare(b));
+        }
+        const childNames = Array.from(childNameSet).sort((a, b) => a.localeCompare(b));
         const childSeen = new Set(seen);
         childSeen.add(name);
         return {
           country,
           name,
-          directCount: (childrenOf.get(name) || []).length,
+          directCount: directKids ? directKids.length : 0,
           totalCount: totalUnder(name, new Set()),
           phantom: !nameToFlags.has(name),
           children: childNames.map((cn) => buildNode(cn, childSeen)),

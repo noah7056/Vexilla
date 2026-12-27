@@ -75,6 +75,8 @@ interface AdditionalFiltersBarProps {
   title?: string;
 }
 
+const EMPTY_SCOPE: string[] = [];
+
 export function AdditionalFiltersBar({
   flagsPool: initialFlagsPool,
   selectedContinents,
@@ -193,8 +195,9 @@ export function AdditionalFiltersBar({
   const showMastery = Boolean(progress !== undefined && (onToggleMastery || onSelectMastery));
   const showTypes = Boolean(subnationalActive && selectedAdminTypes && onToggleAdminType && onSelectAllAdminTypes);
   const showParents = Boolean(subnationalActive && selectedParents && onToggleParent && onClearParents);
-  const parentScope = scopeCountries || [];
+  const parentScope = scopeCountries ?? EMPTY_SCOPE;
   const parentEnabled = parentScope.length > 0;
+  const parentMenuOpen = openSubmenu === '__parents__';
 
   const hasActiveTypes = Boolean(
     showTypes && selectedAdminTypes && !selectedAdminTypes.includes('All') && selectedAdminTypes.length > 0
@@ -202,26 +205,29 @@ export function AdditionalFiltersBar({
   const hasActiveParents = Boolean(showParents && selectedParents && selectedParents.length > 0);
 
   const typeCounts = useMemo(
-    () => getAdminTypeCounts(flagsPool, parentScope),
-    [flagsPool, parentScope]
+    () => (showTypes ? getAdminTypeCounts(flagsPool, parentScope) : new Map()),
+    [showTypes, flagsPool, parentScope]
   );
   const parentData = useMemo(
-    () => getParentOptionsDetailed(flagsPool, parentScope, parentLinks),
-    [flagsPool, parentScope, parentLinks]
+    () =>
+      showParents && parentEnabled && parentMenuOpen
+        ? getParentOptionsDetailed(flagsPool, parentScope, parentLinks)
+        : { opts: [], noneCount: 0, noneByCountry: new Map<string, number>() },
+    [showParents, parentEnabled, parentMenuOpen, flagsPool, parentScope, parentLinks]
   );
   // Nested region → sub-region tree (states → counties, regions → provinces,
-  // …). Counts are subtree totals so a chip reads as "flags selected by this".
-  // Manual phantom placements (parentLinks) nest flagless regions under their
-  // assigned state.
+  // …). Only built while the Parent region dropdown is open so toggling
+  // categories/countries stays instant.
   const parentTree = useMemo(
-    () => getParentTree(flagsPool, parentScope, parentLinks),
-    [flagsPool, parentScope, parentLinks]
+    () => (showParents && parentEnabled && parentMenuOpen ? getParentTree(flagsPool, parentScope, parentLinks) : []),
+    [showParents, parentEnabled, parentMenuOpen, flagsPool, parentScope, parentLinks]
   );
   // Real-flag counts per `country|||name`: moving a real region edits every
   // same-named flag, so duplicated names (e.g. Harris County in TX and GA)
   // can't be moved from here — the flag editor handles those.
   const realNameCounts = useMemo(() => {
     const m = new Map<string, number>();
+    if (!showParents || !parentEnabled || !parentMenuOpen) return m;
     flagsPool.forEach((f) => {
       if (!isSubnationalFlag(f)) return;
       const nm = (f.name || '').trim();
@@ -230,7 +236,23 @@ export function AdditionalFiltersBar({
       m.set(k, (m.get(k) || 0) + 1);
     });
     return m;
-  }, [flagsPool]);
+  }, [showParents, parentEnabled, parentMenuOpen, flagsPool]);
+  const topLevelLabel = useMemo(
+    () => (showParents && (parentMenuOpen || hasActiveParents) ? getTopLevelLabel(flagsPool, parentScope) : ''),
+    [showParents, parentMenuOpen, hasActiveParents, flagsPool, parentScope]
+  );
+  const selectedParentCounts = useMemo(() => {
+    const m = new Map<string, number>();
+    if (!hasActiveParents || !selectedParents) return m;
+    selectedParents.forEach((p) => {
+      const count =
+        p === NO_PARENT_VALUE
+          ? flagsPool.filter((f) => !getParentKey(f)).length
+          : flagsPool.filter((f) => matchesParentsHierarchical(f, [p], FLAGS, parentLinks)).length;
+      m.set(p, count);
+    });
+    return m;
+  }, [hasActiveParents, selectedParents, flagsPool, FLAGS, parentLinks]);
   const parentSearching = parentSearch.trim().length > 0;
   const parentGroups = useMemo(() => {
     const q = parentSearch.trim().toLowerCase();
@@ -1187,7 +1209,7 @@ export function AdditionalFiltersBar({
                           }`}
                         >
                           {selectedParents.includes(NO_PARENT_VALUE) && <Check className="w-3 h-3" />}
-                          <span>{getTopLevelLabel(flagsPool, parentScope)} ({parentData.noneCount})</span>
+                          <span>{topLevelLabel} ({parentData.noneCount})</span>
                         </button>
                       )}
                       {parentGroups.length === 0 && parentData.noneCount === 0 && (
@@ -1782,17 +1804,14 @@ export function AdditionalFiltersBar({
                 {selectedParents.map((p) => {
                   // Hierarchical count: selecting a region includes its whole
                   // subtree, so the chip shows what the filter actually yields.
-                  const count =
-                    p === NO_PARENT_VALUE
-                      ? flagsPool.filter((f) => !getParentKey(f)).length
-                      : flagsPool.filter((f) => matchesParentsHierarchical(f, [p], FLAGS, parentLinks)).length;
+                  const count = selectedParentCounts.get(p) ?? 0;
                   return (
                     <span
                       key={p}
                       className="inline-flex items-center gap-1 pl-2 pr-1 py-0.5 rounded-lg text-xs font-medium bg-lime-100/50 dark:bg-lime-500/20 text-lime-700 dark:text-lime-300 border border-lime-200 dark:border-lime-500/30"
                     >
                       <span>
-                        {p === NO_PARENT_VALUE ? getTopLevelLabel(flagsPool, parentScope) : p} ({count})
+                        {p === NO_PARENT_VALUE ? topLevelLabel : p} ({count})
                       </span>
                       {onToggleParent && (
                         <button

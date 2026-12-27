@@ -587,6 +587,7 @@ export function FlagDictionary({ progress }: FlagDictionaryProps) {
     if (!groupByParent) return null;
     if (!canGroupByParent) return null;
     const multiCountry = new Set(filteredFlags.map((f) => getSubnationalCountry(f))).size > 1;
+    const topLevelLabel = getTopLevelLabel(filteredFlags, []);
     type GroupDraft = {
       key: string;
       shortTitle: string;
@@ -610,8 +611,8 @@ export function FlagDictionary({ progress }: FlagDictionaryProps) {
       let g = groups.get(key);
       if (!g) {
         const remainingChain = parent ? chain.slice(ancestorIdx) : [];
-        const fullLabel = parent ? (remainingChain.join(' • ') || parent) : getTopLevelLabel(filteredFlags, []);
-        const shortLabel = parent || getTopLevelLabel(filteredFlags, []);
+        const fullLabel = parent ? (remainingChain.join(' • ') || parent) : topLevelLabel;
+        const shortLabel = parent || topLevelLabel;
         const depth = parent ? Math.max(1, remainingChain.length) : 0;
         let parentKey: string | null = null;
         if (parent) {
@@ -1297,6 +1298,8 @@ export function FlagDictionary({ progress }: FlagDictionaryProps) {
 
           const compareIndex = compareFlags.findIndex((f) => f.id === flag.id);
           const isSelectedForCompare = compareIndex >= 0;
+          const rawParent = (flag.parentRegion || '').trim();
+          const parentChainLabel = rawParent ? (getParentChainLabel(flag, FLAGS, parentLinks) || rawParent) : '';
 
           return (
             <button
@@ -1421,7 +1424,7 @@ export function FlagDictionary({ progress }: FlagDictionaryProps) {
                     </h3>
                     <div
                       className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate mt-0.5 flex items-center gap-1"
-                      title={flag.country ? `${flag.continent || flag.category} • ${flag.country}${(flag.parentRegion || '').trim() ? ` • ${getParentChainLabel(flag, FLAGS, parentLinks) || (flag.parentRegion || '').trim()}` : ''}` : (flag.continent || flag.category)}
+                      title={flag.country ? `${flag.continent || flag.category} • ${flag.country}${parentChainLabel ? ` • ${parentChainLabel}` : ''}` : (flag.continent || flag.category)}
                     >
                       <span className="truncate">{flag.continent || flag.category}</span>
                       {flag.country && (
@@ -1430,10 +1433,10 @@ export function FlagDictionary({ progress }: FlagDictionaryProps) {
                           <span className="truncate font-medium text-amber-600 dark:text-amber-400">{flag.country}</span>
                         </>
                       )}
-                      {(flag.parentRegion || '').trim() && (
+                      {parentChainLabel && (
                         <>
                           <span className="text-zinc-300 dark:text-zinc-600">•</span>
-                          <span className="truncate font-medium text-amber-600 dark:text-amber-400">{getParentChainLabel(flag, FLAGS, parentLinks) || (flag.parentRegion || '').trim()}</span>
+                          <span className="truncate font-medium text-amber-600 dark:text-amber-400">{parentChainLabel}</span>
                         </>
                       )}
                     </div>
