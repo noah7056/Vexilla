@@ -69,6 +69,7 @@ export function FlagModal({
   const [isDragging, setIsDragging] = useState(false);
   const [showCollections, setShowCollections] = useState(false);
   const [showFanMadePopover, setShowFanMadePopover] = useState(false);
+  const [expandCreatorText, setExpandCreatorText] = useState(false);
   const [isCreatingCollection, setIsCreatingCollection] = useState(false);
   const dragStartRef = useRef({ x: 0, y: 0, posX: 0, posY: 0 });
 
@@ -80,6 +81,7 @@ export function FlagModal({
     setPosition({ x: 0, y: 0 });
     setIsDragging(false);
     setShowFanMadePopover(false);
+    setExpandCreatorText(false);
   }, [flag?.id]);
 
   // Index in flagsList for Prev/Next
@@ -593,13 +595,32 @@ export function FlagModal({
 
                             <div className="mt-3 space-y-2.5">
                               {flag.creator && (
-                                <div className="flex items-start gap-2.5 p-2.5 rounded-xl bg-zinc-50 dark:bg-zinc-800/80 border border-zinc-200/80 dark:border-zinc-700/80">
+                                <div
+                                  role="button"
+                                  tabIndex={0}
+                                  title={flag.creator}
+                                  aria-expanded={expandCreatorText}
+                                  onClick={() => setExpandCreatorText((prev) => !prev)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter' || e.key === ' ') {
+                                      e.preventDefault();
+                                      setExpandCreatorText((prev) => !prev);
+                                    }
+                                  }}
+                                  className="group/creator flex items-start gap-2.5 p-2.5 rounded-xl bg-zinc-50 dark:bg-zinc-800/80 border border-zinc-200/80 dark:border-zinc-700/80 cursor-pointer hover:border-indigo-300 dark:hover:border-indigo-500/60 transition-colors"
+                                >
                                   <User className="w-4 h-4 text-zinc-400 dark:text-zinc-500 shrink-0 mt-0.5" />
                                   <div className="min-w-0 flex-1">
                                     <div className="text-[10px] uppercase font-bold text-zinc-400 dark:text-zinc-500 tracking-wider">
                                       Creator / Designer
                                     </div>
-                                    <div className="text-sm font-semibold text-zinc-900 dark:text-white truncate">
+                                    <div
+                                      className={`text-sm font-semibold text-zinc-900 dark:text-white ${
+                                        expandCreatorText
+                                          ? 'whitespace-normal break-words'
+                                          : 'truncate group-hover/creator:whitespace-normal group-hover/creator:break-words'
+                                      }`}
+                                    >
                                       {flag.creator}
                                     </div>
                                   </div>
@@ -689,13 +710,32 @@ export function FlagModal({
 
                             <div className="mt-3 space-y-2.5">
                               {flag.creator && (
-                                <div className="flex items-start gap-2.5 p-2.5 rounded-xl bg-zinc-50 dark:bg-zinc-800/80 border border-zinc-200/80 dark:border-zinc-700/80">
+                                <div
+                                  role="button"
+                                  tabIndex={0}
+                                  title={flag.creator}
+                                  aria-expanded={expandCreatorText}
+                                  onClick={() => setExpandCreatorText((prev) => !prev)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter' || e.key === ' ') {
+                                      e.preventDefault();
+                                      setExpandCreatorText((prev) => !prev);
+                                    }
+                                  }}
+                                  className="group/creator flex items-start gap-2.5 p-2.5 rounded-xl bg-zinc-50 dark:bg-zinc-800/80 border border-zinc-200/80 dark:border-zinc-700/80 cursor-pointer hover:border-indigo-300 dark:hover:border-indigo-500/60 transition-colors"
+                                >
                                   <User className="w-4 h-4 text-zinc-400 dark:text-zinc-500 shrink-0 mt-0.5" />
                                   <div className="min-w-0 flex-1">
                                     <div className="text-[10px] uppercase font-bold text-zinc-400 dark:text-zinc-500 tracking-wider">
                                       Creator / Designer
                                     </div>
-                                    <div className="text-sm font-semibold text-zinc-900 dark:text-white truncate">
+                                    <div
+                                      className={`text-sm font-semibold text-zinc-900 dark:text-white ${
+                                        expandCreatorText
+                                          ? 'whitespace-normal break-words'
+                                          : 'truncate group-hover/creator:whitespace-normal group-hover/creator:break-words'
+                                      }`}
+                                    >
                                       {flag.creator}
                                     </div>
                                   </div>
