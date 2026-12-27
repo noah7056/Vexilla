@@ -35,5 +35,9 @@ service cloud.firestore {
     match /custom_parent_links/{docId} {
       allow read, write: if true;
     }
+
+    match /daily_flag/{docId} {
+      allow read, write: if true;
+    }
   }
 }

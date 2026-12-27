@@ -60,6 +60,7 @@ import { TrashBinModal } from './TrashBinModal';
 import { CategoryFilterChips } from './CategoryFilterChips';
 import { AdditionalFiltersBar } from './AdditionalFiltersBar';
 import { SyncLocalFlagsBanner } from './SyncLocalFlagsBanner';
+import { DailyFlagCard } from './DailyFlagCard';
 import { ImportExportModal } from './ImportExportModal';
 import { SubnationalClassifyModal } from './SubnationalClassifyModal';
 import { useFavorites } from '../hooks/useFavorites';
@@ -1043,6 +1044,12 @@ export function FlagDictionary({ progress }: FlagDictionaryProps) {
 
       {/* Sync Local Flags Banner (visible only when local changes exist in browser storage) */}
       {isAdmin && <SyncLocalFlagsBanner />}
+
+      {/* Daily Flag Card */}
+      <DailyFlagCard
+        onViewFlag={(flag) => setFocusedFlag(flag)}
+        onShowOnMap={(flagId) => requestShowOnMap(flagId)}
+      />
 
       {/* Filter & Search Toolbar */}
       <div className="bg-white dark:bg-zinc-800 p-4 sm:p-5 rounded-2xl border border-zinc-200 dark:border-zinc-700 shadow-sm space-y-4 mb-6">
