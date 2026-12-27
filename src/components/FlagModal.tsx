@@ -598,7 +598,6 @@ export function FlagModal({
                                 <div
                                   role="button"
                                   tabIndex={0}
-                                  title={flag.creator}
                                   aria-expanded={expandCreatorText}
                                   onClick={() => setExpandCreatorText((prev) => !prev)}
                                   onKeyDown={(e) => {
@@ -713,7 +712,6 @@ export function FlagModal({
                                 <div
                                   role="button"
                                   tabIndex={0}
-                                  title={flag.creator}
                                   aria-expanded={expandCreatorText}
                                   onClick={() => setExpandCreatorText((prev) => !prev)}
                                   onKeyDown={(e) => {
